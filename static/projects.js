@@ -406,3 +406,77 @@ function addToProjectButton(m) {
   };
   actions.insertBefore(button, $('#edit-model'));
 }
+
+// ---------- Moving cards and filters ----------
+async function movePlate(id, stage, position) {
+  const body = { stage };
+  if (position !== undefined) body.position = position;
+  try {
+    await api('/api/plates/' + id, { method: 'PATCH', body: JSON.stringify(body) });
+  } catch (error) {
+    notify(error.message);
+  }
+  await loadBoard();
+}
+// Works everywhere, including phones where drag and drop is unavailable.
+$('#board-columns').addEventListener('change', (e) => {
+  const select = e.target.closest('[data-move-plate]');
+  if (select && select.value) movePlate(select.dataset.movePlate, select.value);
+});
+let draggedPlate = null;
+$('#board-columns').addEventListener('dragstart', (e) => {
+  const card = e.target.closest?.('.plate-card');
+  if (!card) return;
+  draggedPlate = card.dataset.plate;
+  card.classList.add('dragging');
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', draggedPlate);
+  }
+});
+$('#board-columns').addEventListener('dragend', () => {
+  draggedPlate = null;
+  $$('#board-columns .dragging').forEach((el) => el.classList.remove('dragging'));
+  $$('#board-columns .drop-target').forEach((el) => el.classList.remove('drop-target'));
+});
+$('#board-columns').addEventListener('dragover', (e) => {
+  const body = e.target.closest?.('[data-drop-stage]');
+  if (!body || !draggedPlate) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  $$('#board-columns .drop-target').forEach((el) => el !== body && el.classList.remove('drop-target'));
+  body.classList.add('drop-target');
+});
+$('#board-columns').addEventListener('dragleave', (e) => {
+  const body = e.target.closest?.('[data-drop-stage]');
+  if (body && !body.contains(e.relatedTarget)) body.classList.remove('drop-target');
+});
+$('#board-columns').addEventListener('drop', (e) => {
+  const body = e.target.closest?.('[data-drop-stage]');
+  const plate = draggedPlate && findPlate(draggedPlate);
+  draggedPlate = null;
+  if (!body || !plate) return;
+  e.preventDefault();
+  body.classList.remove('drop-target');
+  const stage = body.dataset.dropStage,
+    target = findPlate(e.target.closest('.plate-card')?.dataset.plate);
+  // Dropped on a card of the same project: take its place. Otherwise go to the end.
+  if (target && target.id !== plate.id && target.project_id === plate.project_id) {
+    const order = boardProjects
+      .find((p) => p.id === plate.project_id)
+      .plates.filter((pl) => pl.stage === stage && pl.id !== plate.id)
+      .sort((a, b) => a.position - b.position);
+    return movePlate(plate.id, stage, order.indexOf(target));
+  }
+  if (stage !== plate.stage) movePlate(plate.id, stage);
+});
+$('#board-chips').addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-board-project]');
+  if (!chip) return;
+  boardProject = chip.dataset.boardProject;
+  renderBoard();
+});
+$('#board-printer').onchange = (e) => {
+  boardPrinter = e.target.value;
+  renderBoard();
+};

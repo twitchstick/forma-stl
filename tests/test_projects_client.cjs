@@ -158,9 +158,12 @@ w.fetch = async (url, opt = {}) => {
   }
   match = url.match(/^\/api\/plates\/(\w+)$/);
   if (match && method === 'PATCH') {
-    for (const p of projects) {
-      const found = p.plates.find((pl) => pl.id === match[1]);
-      if (found) Object.assign(found, body);
+    const from = projects.find((p) => p.plates.some((pl) => pl.id === match[1]));
+    const found = from.plates.find((pl) => pl.id === match[1]);
+    Object.assign(found, body);
+    if (body.project_id && body.project_id !== from.id) {
+      from.plates = from.plates.filter((pl) => pl !== found);
+      projects.find((p) => p.id === body.project_id).plates.push(found);
     }
     return response({ ok: true });
   }
@@ -403,9 +406,65 @@ const titles = (stage) => [...column(stage).querySelectorAll('.plate-title')].ma
   assert.equal(added.stage, 'Backlog');
   assert.equal(added.print_minutes, null);
 
+  // ---------- Moving and filters ----------
+  $('#projects-button').click();
+  await settle();
+  // The Move to… menu offers the other columns and PATCHes the chosen stage.
+  const menu = $('[data-move-plate="a"]');
+  assert.deepEqual(
+    [...menu.options].map((o) => o.value),
+    ['', 'Backlog', 'Ready', 'Printing', 'Done', 'Failed']
+  );
+  change(menu, 'Printing');
+  await settle();
+  assert.deepEqual(last('PATCH', /^\/api\/plates\/a$/).body, { stage: 'Printing' });
+  assert.deepEqual(titles('Printing'), ['Plate 1 – tray']);
+  // Drag and drop: onto an empty column appends; onto a card of the same project takes its place.
+  const drag = (card, onto) => {
+    const data = new Map(),
+      dataTransfer = { setData: (k, v) => data.set(k, v), getData: (k) => data.get(k), effectAllowed: '', dropEffect: '' };
+    const fire = (el, type) => {
+      const event = new w.Event(type, { bubbles: true, cancelable: true });
+      event.dataTransfer = dataTransfer;
+      el.dispatchEvent(event);
+      return event;
+    };
+    fire(card, 'dragstart');
+    assert.ok(card.classList.contains('dragging'));
+    assert.equal(fire(onto, 'dragover').defaultPrevented, true);
+    fire(onto, 'drop');
+    fire(card, 'dragend');
+  };
+  drag($('[data-plate="e"]'), column('Failed').querySelector('.column-body'));
+  await settle();
+  assert.deepEqual(last('PATCH', /^\/api\/plates\/e$/).body, { stage: 'Failed' });
+  // Queued in p2 is now: d (0), b (1). Drop b onto d to put it first.
+  projects.find((p) => p.id === 'p2').plates.find((pl) => pl.id === 'b').position = 1;
+  $('#projects-button').click();
+  await settle();
+  drag($('[data-plate="b"]'), $('[data-plate="d"] .plate-title'));
+  await settle();
+  assert.deepEqual(last('PATCH', /^\/api\/plates\/b$/).body, { stage: 'Queued', position: 0 });
+  // Filters: a project chip shows one project; the printer filter hides the rest.
+  const visible = () => $$('#board-columns .plate-card').map((c) => c.dataset.plate).sort();
+  assert.deepEqual(visible(), ['a', 'b', 'c', 'd', 'e', 'new0', 'new2']);
+  $('[data-board-project="p2"]').click();
+  assert.deepEqual(visible(), ['b', 'd', 'e', 'new2']);
+  assert.equal($('[data-board-project="p2"]').getAttribute('aria-pressed'), 'true');
+  assert.equal($$('#board-columns .project-group:not([data-group-project="p2"])').length, 0);
+  change($('#board-printer'), 'pr2');
+  assert.deepEqual(visible(), ['b', 'new2']);
+  assert.equal(column('Queued').querySelector('.column-total').textContent, '1 plate · 45m');
+  $('[data-board-project=""]').click();
+  assert.deepEqual(visible(), ['b', 'new2']);
+  change($('#board-printer'), 'none');
+  assert.deepEqual(visible(), ['c', 'd', 'e', 'new0']);
+  change($('#board-printer'), '');
+  assert.deepEqual(visible(), ['a', 'b', 'c', 'd', 'e', 'new0', 'new2']);
+
   assert.deepEqual(errors, []);
   console.log(
-    'PASS: project board columns, grouping by project, card details, column totals, escaping, empty state, project and plate dialogs, print-time prefill and Add to project.'
+    'PASS: project board columns, grouping by project, card details, column totals, escaping, empty state, project and plate dialogs, print-time prefill, Add to project, Move to menu, drag and drop, project and printer filters.'
   );
   dom.window.close();
 })().catch((e) => {
