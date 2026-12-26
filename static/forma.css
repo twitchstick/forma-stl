@@ -2377,6 +2377,20 @@ body.viewing-model #board {
 .board-form > .form-two {
   margin-bottom: 14px;
 }
+.time-fieldset {
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+}
+.time-fieldset legend {
+  padding: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+#plate-model-search {
+  margin-bottom: 6px;
+}
 .time-fields {
   display: grid;
   grid-template-columns: 1fr 1fr;

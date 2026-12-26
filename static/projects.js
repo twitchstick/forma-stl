@@ -160,3 +160,249 @@ api('/api/projects')
     if (!boardLoad) $('#projects-count').textContent = projects.length || '';
   })
   .catch(() => {});
+
+// ---------- Project and plate dialogs ----------
+let editingProjectId = null,
+  editingPlateId = null,
+  afterProjectSave = null,
+  printTimeRequest = 0,
+  slicedPlates = [];
+$('#project-swatches').insertAdjacentHTML(
+  'beforeend',
+  PROJECT_COLORS.map(
+    ([color, name]) =>
+      `<label class="swatch" title="${name}"><input type="radio" name="color" value="${color}" aria-label="${name}" required><span data-color="${color}"></span></label>`
+  ).join('')
+);
+paintColors($('#project-swatches'));
+function openProjectDialog(id = null, then = null) {
+  const project = boardProjects.find((p) => p.id === id),
+    form = $('#project-form');
+  editingProjectId = project ? project.id : null;
+  afterProjectSave = then;
+  form.reset();
+  form.elements.name.value = project ? project.name : '';
+  // New projects take the next unused color so groups stay easy to tell apart.
+  const used = new Set(boardProjects.map((p) => p.color));
+  const color = project ? project.color : (PROJECT_COLORS.find(([c]) => !used.has(c)) || PROJECT_COLORS[0])[0];
+  form.querySelectorAll('input[name=color]').forEach((input) => (input.checked = input.value === color));
+  form.elements.archived.checked = Boolean(project?.archived);
+  $('#project-archive-row').hidden = !project;
+  $('#delete-project').hidden = !project;
+  $('#project-heading').textContent = project ? 'Edit project' : 'New project';
+  $('#save-project').textContent = project ? 'Save project' : 'Create project';
+  $('#project-message').textContent = '';
+  $('#project-dialog').showModal();
+}
+$('#project-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const form = e.currentTarget,
+    button = $('#save-project');
+  const payload = { name: form.elements.name.value, color: form.querySelector('input[name=color]:checked')?.value };
+  if (editingProjectId) payload.archived = form.elements.archived.checked;
+  button.disabled = true;
+  try {
+    const result = await api('/api/projects' + (editingProjectId ? '/' + editingProjectId : ''), {
+      method: editingProjectId ? 'PATCH' : 'POST',
+      body: JSON.stringify(payload),
+    });
+    $('#project-dialog').close();
+    await loadBoard();
+    const then = afterProjectSave;
+    afterProjectSave = null;
+    notify(editingProjectId ? 'Project saved.' : 'Project created.');
+    if (then) then(result.id || editingProjectId);
+  } catch (error) {
+    $('#project-message').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+$('#delete-project').onclick = async () => {
+  const project = boardProjects.find((p) => p.id === editingProjectId);
+  if (!project) return;
+  const count = project.plates.length;
+  if (!confirm(`Delete “${project.name}” and its ${plural(count, 'plate')}? This can’t be undone.`)) return;
+  try {
+    await api('/api/projects/' + project.id, { method: 'DELETE' });
+    $('#project-dialog').close();
+    await loadBoard();
+    notify('Project deleted.');
+  } catch (error) {
+    $('#project-message').textContent = error.message;
+  }
+};
+function fillModelOptions(selected = '') {
+  const query = $('#plate-model-search').value.toLocaleLowerCase().trim();
+  const matches = models.filter((m) => !query || m.title.toLocaleLowerCase().includes(query)).slice(0, 100);
+  const current = selected && models.find((m) => m.id === selected);
+  if (current && !matches.includes(current)) matches.unshift(current);
+  $('#plate-model').innerHTML =
+    '<option value="">No model</option>' +
+    matches.map((m) => `<option value="${escapeHTML(m.id)}">${escapeHTML(m.title)}</option>`).join('');
+  $('#plate-model').value = current ? selected : '';
+}
+function fillFileOptions(modelId, selected = '') {
+  const m = models.find((x) => x.id === modelId);
+  const files = m ? m.files.filter((f) => f.kind === 'model') : [];
+  $('#plate-file').innerHTML =
+    `<option value="">${files.length ? 'Any file' : 'No file'}</option>` +
+    files.map((f) => `<option value="${escapeHTML(f.id)}">${escapeHTML(f.name)}</option>`).join('');
+  $('#plate-file').value = files.some((f) => f.id === selected) ? selected : '';
+  $('#plate-file').disabled = !files.length;
+}
+function setTime(minutes) {
+  $('#plate-hours').value = Math.floor((minutes || 0) / 60) || '';
+  $('#plate-minutes').value = (minutes || 0) % 60 || '';
+}
+function showSlicedPlates(selected) {
+  $('#plate-slice-row').hidden = slicedPlates.length < 2;
+  $('#plate-slice').innerHTML = slicedPlates
+    .map((p) => `<option value="${p.index}">Plate ${p.index} · ${formatMinutes(p.minutes)}</option>`)
+    .join('');
+  if (selected) $('#plate-slice').value = String(selected);
+}
+// A sliced Bambu Studio or Orca 3MF already knows its print time.
+async function prefillPrintTime() {
+  const fileId = $('#plate-file').value,
+    request = ++printTimeRequest;
+  slicedPlates = [];
+  showSlicedPlates();
+  $('#plate-file-hint').textContent = '';
+  if (!fileId) return;
+  try {
+    const result = await api('/api/files/' + fileId + '/print-time');
+    if (request !== printTimeRequest) return;
+    slicedPlates = result.plates || [];
+    showSlicedPlates(result.plate);
+    if (result.minutes) {
+      setTime(result.minutes);
+      $('#plate-file-hint').textContent = 'Print time filled in from the sliced file.';
+    }
+  } catch {}
+}
+function openPlateDialog({ plate = null, projectId = '', stage = 'Backlog', modelId = '' } = {}) {
+  if (!boardProjects.length) {
+    // A plate needs a project; create one first, then carry on.
+    openProjectDialog(null, (id) => openPlateDialog({ projectId: id, stage, modelId }));
+    return;
+  }
+  const form = $('#plate-form');
+  editingPlateId = plate ? plate.id : null;
+  form.reset();
+  slicedPlates = [];
+  showSlicedPlates();
+  $('#plate-file-hint').textContent = '';
+  $('#plate-project').innerHTML = boardProjects
+    .map((p) => `<option value="${escapeHTML(p.id)}">${escapeHTML(p.name)}${p.archived ? ' (archived)' : ''}</option>`)
+    .join('');
+  $('#plate-project').value = plate ? plate.project_id : projectId || boardProject || boardProjects[0].id;
+  $('#plate-stage').innerHTML = PLATE_STAGES.map((s) => `<option>${s}</option>`).join('');
+  $('#plate-stage').value = plate ? plate.stage : stage;
+  $('#plate-printer').innerHTML =
+    '<option value="">No printer</option>' +
+    boardPrinters.map((p) => `<option value="${escapeHTML(p.id)}">${escapeHTML(p.name)}</option>`).join('');
+  $('#plate-printer').value = plate?.printer_id || '';
+  const model = plate ? plate.model_id || '' : modelId;
+  $('#plate-model-search').value = '';
+  fillModelOptions(model);
+  fillFileOptions(model, plate?.file_id || '');
+  form.elements.title.value = plate ? plate.title : '';
+  if (!plate && modelId) form.elements.title.value = models.find((m) => m.id === modelId)?.title.slice(0, 200) || '';
+  setTime(plate?.print_minutes);
+  form.elements.notes.value = plate?.notes || '';
+  $('#plate-heading').textContent = plate ? 'Edit plate' : 'Add a plate';
+  $('#save-plate').textContent = plate ? 'Save plate' : 'Add plate';
+  $('#delete-plate').hidden = !plate;
+  $('#plate-message').textContent = '';
+  $('#plate-dialog').showModal();
+  // A new plate for a model with one file can fill in its time straight away.
+  if (!plate && modelId && $('#plate-file').options.length === 2) {
+    $('#plate-file').selectedIndex = 1;
+    prefillPrintTime();
+  }
+}
+$('#plate-model-search').oninput = () => fillModelOptions($('#plate-model').value);
+$('#plate-model').onchange = () => {
+  fillFileOptions($('#plate-model').value);
+  if ($('#plate-file').options.length === 2) $('#plate-file').selectedIndex = 1;
+  prefillPrintTime();
+};
+$('#plate-file').onchange = prefillPrintTime;
+$('#plate-slice').onchange = () => {
+  const picked = slicedPlates.find((p) => String(p.index) === $('#plate-slice').value);
+  if (picked) setTime(picked.minutes);
+};
+$('#plate-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const form = e.currentTarget,
+    button = $('#save-plate');
+  const hours = Number(form.elements.hours.value || 0),
+    mins = Number(form.elements.minutes.value || 0);
+  if (!Number.isInteger(hours) || !Number.isInteger(mins) || hours < 0 || mins < 0 || mins > 59) {
+    $('#plate-message').textContent = 'Use whole hours and 0–59 minutes.';
+    return;
+  }
+  const payload = {
+    title: form.elements.title.value,
+    model_id: $('#plate-model').value || null,
+    file_id: $('#plate-model').value ? $('#plate-file').value || null : null,
+    printer_id: $('#plate-printer').value || null,
+    print_minutes: hours * 60 + mins || null,
+    stage: $('#plate-stage').value,
+    notes: form.elements.notes.value,
+  };
+  const projectId = $('#plate-project').value;
+  if (editingPlateId) payload.project_id = projectId;
+  button.disabled = true;
+  try {
+    await api(editingPlateId ? '/api/plates/' + editingPlateId : '/api/projects/' + projectId + '/plates', {
+      method: editingPlateId ? 'PATCH' : 'POST',
+      body: JSON.stringify(payload),
+    });
+    $('#plate-dialog').close();
+    await loadBoard();
+    notify(editingPlateId ? 'Plate saved.' : 'Plate added to ' + (boardProjects.find((p) => p.id === projectId)?.name || 'project') + '.');
+  } catch (error) {
+    $('#plate-message').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+$('#delete-plate').onclick = async () => {
+  if (!editingPlateId || !confirm('Remove this plate from the board? The model and its files are kept.')) return;
+  try {
+    await api('/api/plates/' + editingPlateId, { method: 'DELETE' });
+    $('#plate-dialog').close();
+    await loadBoard();
+    notify('Plate removed.');
+  } catch (error) {
+    $('#plate-message').textContent = error.message;
+  }
+};
+const findPlate = (id) => boardProjects.flatMap((p) => p.plates).find((pl) => pl.id === id);
+$('#board-new-project').onclick = $('#board-empty-new').onclick = () => openProjectDialog();
+$('#board-new-plate').onclick = () => openPlateDialog();
+$('#board-columns').addEventListener('click', (e) => {
+  const editPlate = e.target.closest('[data-edit-plate]'),
+    editProject = e.target.closest('[data-edit-project]'),
+    add = e.target.closest('[data-add-plate]');
+  if (editPlate) openPlateDialog({ plate: findPlate(editPlate.dataset.editPlate) });
+  if (editProject) openProjectDialog(editProject.dataset.editProject);
+  if (add) openPlateDialog({ projectId: add.dataset.addPlate, stage: add.dataset.stage });
+});
+// From a model page: a new plate already linked to the model.
+function addToProjectButton(m) {
+  const actions = $('#detail-content .detail-actions');
+  if (!actions || $('#add-to-project')) return;
+  const button = document.createElement('button');
+  button.className = 'button secondary';
+  button.id = 'add-to-project';
+  button.textContent = 'Add to project';
+  button.onclick = async () => {
+    // Fresh projects and printers, so the dialog never offers a deleted one.
+    await loadBoard();
+    openPlateDialog({ modelId: m.id });
+  };
+  actions.insertBefore(button, $('#edit-model'));
+}

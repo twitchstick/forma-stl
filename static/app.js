@@ -599,6 +599,7 @@ function openDetail(id, { push = true } = {}) {
   else $$('#detail [data-photo]').forEach((b) => b.classList.toggle('selected', b.dataset.photo === m.cover_id));
   if (typeof loadCatalogDetails === 'function') loadCatalogDetails(id);
   if (typeof loadSourceImport === 'function') loadSourceImport(id);
+  if (typeof addToProjectButton === 'function') addToProjectButton(m);
   watchPreviewErrors($('#detail'));
 }
 function showLibraryView() {

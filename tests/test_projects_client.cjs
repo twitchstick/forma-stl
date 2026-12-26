@@ -132,9 +132,62 @@ w.fetch = async (url, opt = {}) => {
   if (url === '/api/watch') return response({ pending: 0, enabled: true, interval: 900 });
   if (url === '/api/saved-views') return response([]);
   if (url === '/api/printers') return response(printers);
-  if (url === '/api/projects' || url === '/api/projects?archived=1') return response(projects);
+  if ((url === '/api/projects' || url === '/api/projects?archived=1') && method === 'GET') return response(projects);
+  if (url === '/api/projects' && method === 'POST') {
+    if (!body.name.trim()) return response({ error: 'Name your project.' }, 400);
+    projects.push({ id: 'p3', position: 2, archived: false, plates: [], ...body });
+    return response({ id: 'p3' }, 201);
+  }
+  let match = url.match(/^\/api\/projects\/(p\d)$/);
+  if (match && method === 'PATCH') {
+    Object.assign(
+      projects.find((p) => p.id === match[1]),
+      body
+    );
+    return response({ ok: true });
+  }
+  if (match && method === 'DELETE') {
+    projects = projects.filter((p) => p.id !== match[1]);
+    return response({ ok: true });
+  }
+  match = url.match(/^\/api\/projects\/(p\d)\/plates$/);
+  if (match && method === 'POST') {
+    const project = projects.find((p) => p.id === match[1]);
+    project.plates.push(plate('new' + project.plates.length, project.id, body.title, body.stage, 99, body));
+    return response({ id: 'new' }, 201);
+  }
+  match = url.match(/^\/api\/plates\/(\w+)$/);
+  if (match && method === 'PATCH') {
+    for (const p of projects) {
+      const found = p.plates.find((pl) => pl.id === match[1]);
+      if (found) Object.assign(found, body);
+    }
+    return response({ ok: true });
+  }
+  if (url === '/api/files/f1/print-time')
+    return response({
+      minutes: 136,
+      plate: 1,
+      plates: [
+        { index: 1, minutes: 136 },
+        { index: 2, minutes: 10 },
+      ],
+    });
+  if (/^\/api\/files\/f\d\/print-time$/.test(url)) return response({ minutes: null, plate: null, plates: [] });
+  if (url === '/api/models/m1/details') return response({ files: [] });
+  if (url === '/api/models/m1/prints') return response([]);
+  if (url === '/api/models/m1/source-import') return response({});
   throw Error('Unexpected request ' + method + ' ' + url);
 };
+const submit = (form) =>
+  form.dispatchEvent(
+    new w.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: form.querySelector('[type=submit]') })
+  );
+const change = (el, value) => {
+  el.value = value;
+  el.dispatchEvent(new w.Event('change', { bubbles: true }));
+};
+const last = (method, pattern) => requests.filter((r) => r.method === method && pattern.test(r.url)).pop();
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const column = (stage) => $(`.board-column[data-stage="${stage}"]`);
 const titles = (stage) => [...column(stage).querySelectorAll('.plate-title')].map((b) => b.textContent);
@@ -207,8 +260,153 @@ const titles = (stage) => [...column(stage).querySelectorAll('.plate-title')].ma
   await settle();
   assert.equal($('#board-empty').hidden, true);
 
+  // ---------- Dialogs ----------
+  // New project: name plus a swatch; the next unused color is preselected.
+  $('#board-new-project').click();
+  assert.equal($('#project-dialog').open, true);
+  assert.equal($$('#project-swatches input[name=color]').length, 10);
+  assert.equal($('#project-swatches input:checked').value, '#e09a2c');
+  assert.equal($('#project-swatches [data-color="#2f9e94"]').style.getPropertyValue('--project-color'), '#2f9e94');
+  $('#project-form').elements.name.value = 'Shelf';
+  $('#project-swatches input[value="#2f9e94"]').checked = true;
+  submit($('#project-form'));
+  await settle();
+  assert.deepEqual(last('POST', /^\/api\/projects$/).body, { name: 'Shelf', color: '#2f9e94' });
+  assert.equal($('#project-dialog').open, false);
+  assert.match($('#board-chips').textContent, /Shelf/);
+  // Edit project: rename, recolor and archive.
+  $('[data-edit-project="p1"]').click();
+  assert.equal($('#project-form').elements.name.value, 'Desk set');
+  assert.equal($('#project-swatches input:checked').value, RED);
+  assert.equal($('#delete-project').hidden, false);
+  $('#project-form').elements.name.value = 'Desk set v2';
+  $('#project-swatches input[value="#6a6fd1"]').checked = true;
+  submit($('#project-form'));
+  await settle();
+  assert.deepEqual(last('PATCH', /^\/api\/projects\/p1$/).body, { name: 'Desk set v2', color: '#6a6fd1', archived: false });
+  // Deleting a project asks first and names its plate count.
+  $('[data-edit-project="p1"]').click();
+  w.confirm = (message) => {
+    confirmed.push(message);
+    return false;
+  };
+  $('#delete-project').click();
+  await settle();
+  assert.match(confirmed.pop(), /Delete “Desk set v2” and its 3 plates/);
+  assert.equal(last('DELETE', /projects/), undefined);
+  w.confirm = (message) => {
+    confirmed.push(message);
+    return true;
+  };
+  $('#project-dialog').close();
+
+  // New plate: picking a sliced 3MF pre-fills the print time.
+  $('[data-add-plate="p2"][data-stage="Queued"]').click();
+  assert.equal($('#plate-dialog').open, true);
+  assert.equal($('#plate-project').value, 'p2');
+  assert.equal($('#plate-stage').value, 'Queued');
+  change($('#plate-stage'), 'Ready');
+  assert.deepEqual(
+    [...$('#plate-printer').options].map((o) => o.textContent),
+    ['No printer', 'Bambu X1C', 'Prusa MK4']
+  );
+  $('#plate-form').elements.title.value = 'Plate 3 – drawer';
+  $('#plate-model-search').value = 'desk';
+  $('#plate-model-search').dispatchEvent(new w.Event('input'));
+  assert.deepEqual(
+    [...$('#plate-model').options].map((o) => o.textContent),
+    ['No model', 'Desk tray']
+  );
+  change($('#plate-model'), 'm1');
+  // Only that model's model files, never its photos.
+  assert.deepEqual(
+    [...$('#plate-file').options].map((o) => o.textContent),
+    ['Any file', 'tray.3mf', 'tray-lid.stl']
+  );
+  change($('#plate-file'), 'f1');
+  await settle();
+  assert.equal($('#plate-hours').value, '2');
+  assert.equal($('#plate-minutes').value, '16');
+  assert.match($('#plate-file-hint').textContent, /sliced file/);
+  // A multi-plate 3MF lets you pick which sliced plate this card is.
+  assert.equal($('#plate-slice-row').hidden, false);
+  change($('#plate-slice'), '2');
+  assert.equal($('#plate-hours').value, '');
+  assert.equal($('#plate-minutes').value, '10');
+  change($('#plate-printer'), 'pr2');
+  $('#plate-hours').value = '1';
+  $('#plate-form').elements.notes.value = 'Matte PLA';
+  submit($('#plate-form'));
+  await settle();
+  assert.deepEqual(last('POST', /^\/api\/projects\/p2\/plates$/).body, {
+    title: 'Plate 3 – drawer',
+    model_id: 'm1',
+    file_id: 'f1',
+    printer_id: 'pr2',
+    print_minutes: 70,
+    stage: 'Ready',
+    notes: 'Matte PLA',
+  });
+  assert.equal($('#plate-dialog').open, false);
+  assert.deepEqual(titles('Ready'), ['Plate 3 – drawer']);
+  // An STL has no estimate: the time stays as typed.
+  $('[data-edit-plate="b"]').click();
+  assert.equal($('#plate-hours').value, '');
+  assert.equal($('#plate-minutes').value, '45');
+  assert.equal($('#delete-plate').hidden, false);
+  change($('#plate-model'), 'm2');
+  await settle();
+  assert.equal($('#plate-file').value, 'f3');
+  assert.equal($('#plate-minutes').value, '45');
+  assert.equal($('#plate-slice-row').hidden, true);
+  change($('#plate-project'), 'p2');
+  submit($('#plate-form'));
+  await settle();
+  assert.deepEqual(last('PATCH', /^\/api\/plates\/b$/).body, {
+    title: 'Plate 2 – lid',
+    model_id: 'm2',
+    file_id: 'f3',
+    printer_id: 'pr2',
+    print_minutes: 45,
+    stage: 'Queued',
+    notes: '',
+    project_id: 'p2',
+  });
+  // Bad minutes never reach the server.
+  $('[data-edit-plate="b"]').click();
+  $('#plate-minutes').value = '75';
+  const before = requests.length;
+  submit($('#plate-form'));
+  await settle();
+  assert.equal(requests.length, before);
+  assert.match($('#plate-message').textContent, /0–59 minutes/);
+  $('#plate-dialog').close();
+
+  // From a model page, "Add to project" opens a plate linked to that model.
+  $('[data-view="all"]').click();
+  await settle();
+  $('[data-open="m2"]').click();
+  await settle();
+  assert.equal($('#add-to-project').textContent, 'Add to project');
+  $('#add-to-project').click();
+  await settle();
+  assert.equal($('#plate-dialog').open, true);
+  assert.equal($('#plate-model').value, 'm2');
+  assert.equal($('#plate-file').value, 'f3');
+  assert.equal($('#plate-form').elements.title.value, 'Garden <b>stake</b>');
+  change($('#plate-project'), 'p3');
+  submit($('#plate-form'));
+  await settle();
+  const added = last('POST', /^\/api\/projects\/p3\/plates$/).body;
+  assert.equal(added.model_id, 'm2');
+  assert.equal(added.file_id, 'f3');
+  assert.equal(added.stage, 'Backlog');
+  assert.equal(added.print_minutes, null);
+
   assert.deepEqual(errors, []);
-  console.log('PASS: project board columns, grouping by project, card details, column totals, escaping and empty state.');
+  console.log(
+    'PASS: project board columns, grouping by project, card details, column totals, escaping, empty state, project and plate dialogs, print-time prefill and Add to project.'
+  );
   dom.window.close();
 })().catch((e) => {
   console.error(e);
