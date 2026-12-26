@@ -1,6 +1,7 @@
 import io
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from app import create_app
 from projects import PROJECT_COLORS, STAGES
@@ -248,6 +249,87 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual([p['title'] for p in self.plates()], ['Kept'])
         with self.app.extensions['library_services'].db() as c:
             self.assertEqual(c.execute('SELECT count(*) FROM plates').fetchone()[0], 1)
+
+    # ---------- Print time ----------
+
+    def three_mf(self, slice_info=None, extra=None):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr('[Content_Types].xml', '<Types/>')
+            z.writestr('3D/3dmodel.model', '<model/>')
+            if slice_info is not None:
+                z.writestr('Metadata/slice_info.config', slice_info)
+            for name, body in (extra or {}).items():
+                z.writestr(name, body)
+        return out.getvalue()
+
+    def print_time(self, file_id, query=''):
+        r = self.c.get('/api/files/' + file_id + '/print-time' + query)
+        self.assertEqual(r.status_code, 200, r.json)
+        return r.json
+
+    def test_print_time_from_sliced_3mf(self):
+        sliced = """<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <header><header_item key="X-BBL-Client-Type" value="slicer"/></header>
+  <plate>
+    <metadata key="index" value="1"/>
+    <metadata key="prediction" value="8101"/>
+    <metadata key="weight" value="40.2"/>
+  </plate>
+  <plate>
+    <metadata key="index" value="2"/>
+    <metadata key="prediction" value="600"/>
+  </plate>
+</config>"""
+        m = self.model(files=[(self.three_mf(sliced), 'desk.3mf')])
+        fid = m['files'][0]['id']
+        result = self.print_time(fid)
+        self.assertEqual(result['minutes'], 136)  # 8101 s rounds up to 136 minutes.
+        self.assertEqual(result['plates'], [{'index': 1, 'minutes': 136}, {'index': 2, 'minutes': 10}])
+        self.assertEqual(self.print_time(fid, '?plate=2')['minutes'], 10)
+        self.assertEqual(self.print_time(fid, '?plate=9')['minutes'], 136)
+        self.assertEqual(self.c.get('/api/files/missing/print-time').status_code, 404)
+
+    def test_print_time_is_null_for_unsliced_corrupt_and_other_files(self):
+        unsliced = self.three_mf()
+        no_prediction = self.three_mf('<config><plate><metadata key="index" value="1"/></plate></config>')
+        bad_xml = self.three_mf('<config><plate>')
+        zero = self.three_mf('<config><plate><metadata key="prediction" value="0"/></plate></config>')
+        nan = self.three_mf('<config><plate><metadata key="prediction" value="nan"/></plate></config>')
+        entity = self.three_mf(
+            '<?xml version="1.0"?><!DOCTYPE c [<!ENTITY a "aaaa">]><config><plate>'
+            '<metadata key="prediction" value="60"/></plate></config>'
+        )
+        huge = self.three_mf('<config>' + ' ' * (3 * 1024 * 1024) + '</config>')
+        corrupt = self.three_mf('<config/>')[:40] + b'garbage' * 20
+        m = self.model(
+            files=[
+                (b'solid a\nendsolid a\n', 'tray.stl'),
+                (unsliced, 'plain.3mf'),
+                (no_prediction, 'noprediction.3mf'),
+                (bad_xml, 'badxml.3mf'),
+                (zero, 'zero.3mf'),
+                (nan, 'nan.3mf'),
+                (entity, 'entity.3mf'),
+                (huge, 'huge.3mf'),
+                (corrupt, 'corrupt.3mf'),
+                (b'not a zip at all', 'text.3mf'),
+            ]
+        )
+        self.assertEqual(len(m['files']), 10)
+        for f in m['files']:
+            self.assertEqual(self.print_time(f['id']), {'minutes': None, 'plate': None, 'plates': []}, f['name'])
+        # A file that has gone missing from disk is also just unknown.
+        sliced = self.model(
+            'Gone',
+            files=[(self.three_mf('<config><plate><metadata key="prediction" value="60"/></plate></config>'), 'g.3mf')],
+        )
+        fid = sliced['files'][0]['id']
+        self.assertEqual(self.print_time(fid)['minutes'], 1)
+        with self.app.extensions['library_services'].db() as c:
+            Path(c.execute('SELECT path FROM files WHERE id=?', (fid,)).fetchone()[0]).unlink()
+        self.assertEqual(self.print_time(fid)['minutes'], None)
 
 
 if __name__ == '__main__':

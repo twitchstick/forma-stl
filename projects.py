@@ -1,6 +1,10 @@
 """Project board: print projects, each split into plates that move through stages."""
 
+import math
 import uuid
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree
 from flask import abort, jsonify, request
 from catalog_tools import text
 
@@ -21,6 +25,10 @@ PROJECT_COLORS = (
 MAX_PROJECTS = 500
 MAX_PLATES = 1000  # per project
 MAX_MINUTES = 20000
+# Print-time reads only the slicer's small summary file, never the meshes.
+SLICE_INFO = 'metadata/slice_info.config'
+MAX_SLICE_INFO = 2 * 1024 * 1024
+MAX_ZIP_ENTRIES = 5000  # The same entry bound model analysis uses.
 
 
 def flag(value):
@@ -80,6 +88,48 @@ def reference(value):
     if not isinstance(value, str):
         raise ValueError('Use text for this field.')
     return value.strip()[:100] or None
+
+
+def slice_plates(path):
+    """Plates in a Bambu Studio / Orca sliced 3MF as [{index, minutes}], or [] when unsliced or unreadable."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            entries = z.infolist()
+            if len(entries) > MAX_ZIP_ENTRIES:
+                return []
+            info = next((i for i in entries if i.filename.lower() == SLICE_INFO), None)
+            if not info or info.file_size > MAX_SLICE_INFO:
+                return []
+            with z.open(info) as stream:
+                # The stored size can lie; never decompress more than the bound.
+                body = stream.read(MAX_SLICE_INFO + 1)
+        if len(body) > MAX_SLICE_INFO or b'<!DOCTYPE' in body or b'<!ENTITY' in body:
+            return []
+        root = ElementTree.fromstring(body)
+    except (
+        OSError,
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        ElementTree.ParseError,
+        ValueError,
+        RuntimeError,
+        EOFError,
+    ):
+        return []
+    plates = []
+    for n, plate in enumerate(root.iter('plate'), 1):
+        meta = {m.get('key'): m.get('value') for m in plate.findall('metadata')}
+        try:
+            index = int(meta.get('index') or n)
+            seconds = float(meta.get('prediction') or 0)
+        except ValueError:
+            continue
+        if not math.isfinite(seconds) or seconds <= 0:
+            continue
+        minutes = math.ceil(seconds / 60)
+        if minutes <= MAX_MINUTES:
+            plates.append({'index': index, 'minutes': minutes})
+    return plates
 
 
 def register_projects(app, db, data, library, model, now):
@@ -278,3 +328,22 @@ def register_projects(app, db, data, library, model, now):
             c.execute('DELETE FROM plates WHERE id=?', (id,))
             renumber(c, group(c, old['project_id'], old['stage']))
         return jsonify(ok=True)
+
+    @app.get('/api/files/<id>/print-time')
+    def print_time(id):
+        """Best-effort estimate from a sliced 3MF. Anything else is {minutes: null}, never an error."""
+        with db() as c:
+            f = c.execute("SELECT * FROM files WHERE id=? AND kind='model'", (id,)).fetchone()
+        if not f:
+            abort(404, 'File not found.')
+        plates = []
+        try:
+            path = Path(f['path']).resolve()
+            root = library if f['external'] else data / 'files'
+            if path.suffix.lower() == '.3mf' and path.is_relative_to(root) and path.is_file():
+                plates = slice_plates(path)
+        except OSError:
+            plates = []
+        chosen = request.args.get('plate', '')
+        pick = next((p for p in plates if str(p['index']) == chosen), plates[0] if plates else None)
+        return jsonify(minutes=pick['minutes'] if pick else None, plate=pick['index'] if pick else None, plates=plates)
