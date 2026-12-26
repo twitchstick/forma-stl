@@ -26,6 +26,7 @@ from previews import MESH_FORMATS, cached_mesh, cached_preview
 from library_services import LibraryServices
 from makerworld_import import MakerWorldBridge
 from catalog_tools import register_catalog_tools
+from projects import register_projects
 from slicers import register_slicers
 from account import Account
 from source_import import SourceImports
@@ -508,6 +509,7 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
         app, db, app.extensions['makerworld_bridge'], lambda *args: fetch_public(*args), now
     )
     register_catalog_tools(app, db, data, library, model, now)
+    register_projects(app, db, data, library, model, now)
     register_slicers(app, db, data, library)
 
     @app.get('/api/watch')
