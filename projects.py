@@ -19,6 +19,8 @@ PROJECT_COLORS = (
     '#8a7d70',  # Stone
 )
 MAX_PROJECTS = 500
+MAX_PLATES = 1000  # per project
+MAX_MINUTES = 20000
 
 
 def flag(value):
@@ -49,11 +51,44 @@ def project_color(value):
     return color
 
 
+def plate_title(value):
+    title = text(value if value is not None else '', 1000)
+    if not title:
+        raise ValueError('Name this plate.')
+    if len(title) > 200:
+        raise ValueError('Use a plate title of at most 200 characters.')
+    return title
+
+
+def stage_value(value):
+    if value not in STAGES:
+        raise ValueError('Choose a board column: ' + ', '.join(STAGES) + '.')
+    return value
+
+
+def minutes_value(value):
+    if value in ('', None):
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_MINUTES:
+        raise ValueError('Use a print time from 1 minute to ' + str(MAX_MINUTES) + ' minutes.')
+    return value
+
+
+def reference(value):
+    if value in ('', None):
+        return None
+    if not isinstance(value, str):
+        raise ValueError('Use text for this field.')
+    return value.strip()[:100] or None
+
+
 def register_projects(app, db, data, library, model, now):
     # data and library are the roots a file must live under before it is opened (print-time reads).
     with db() as c:
         c.executescript('''
         CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,color TEXT NOT NULL,position INTEGER NOT NULL,archived INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS plates(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,title TEXT NOT NULL,model_id TEXT REFERENCES models(id) ON DELETE SET NULL,file_id TEXT REFERENCES files(id) ON DELETE SET NULL,printer_id TEXT REFERENCES printers(id) ON DELETE SET NULL,print_minutes INTEGER,stage TEXT NOT NULL,position INTEGER NOT NULL,notes TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS plates_board ON plates(project_id,stage,position);
         ''')
 
     def reorder(items, id, position):
@@ -68,8 +103,16 @@ def register_projects(app, db, data, library, model, now):
         with db() as c:
             where = '' if archived else 'WHERE archived=0'
             projects = [dict(r) for r in c.execute('SELECT * FROM projects ' + where + ' ORDER BY position,created_at')]
+            plates = {}
+            for r in c.execute(
+                'SELECT pl.*,pr.name AS printer_name,m.title AS model_title,m.cover_id AS model_cover_id,f.name AS file_name '
+                'FROM plates pl LEFT JOIN printers pr ON pl.printer_id=pr.id LEFT JOIN models m ON pl.model_id=m.id '
+                'LEFT JOIN files f ON pl.file_id=f.id ORDER BY pl.position,pl.created_at'
+            ):
+                plates.setdefault(r['project_id'], []).append(dict(r))
         for p in projects:
             p['archived'] = bool(p['archived'])
+            p['plates'] = plates.get(p['id'], [])
         return jsonify(projects)
 
     @app.post('/api/projects')
@@ -112,4 +155,126 @@ def register_projects(app, db, data, library, model, now):
         with db() as c:
             if not c.execute('DELETE FROM projects WHERE id=?', (id,)).rowcount:
                 abort(404, 'Project not found.')
+        return jsonify(ok=True)
+
+    def plate_values(c, p, old=None):
+        """Validate editable plate fields, merged over the stored plate when editing."""
+        if not isinstance(p, dict):
+            raise ValueError('Send the plate as an object.')
+        old = old or {}
+        title = plate_title(p['title']) if 'title' in p or not old else old['title']
+        model_id = reference(p['model_id']) if 'model_id' in p else old.get('model_id')
+        file_id = reference(p['file_id']) if 'file_id' in p else old.get('file_id')
+        printer_id = reference(p['printer_id']) if 'printer_id' in p else old.get('printer_id')
+        minutes = minutes_value(p['print_minutes']) if 'print_minutes' in p else old.get('print_minutes')
+        notes = text(p['notes'], 5000) if 'notes' in p else old.get('notes', '')
+        if model_id and not c.execute('SELECT id FROM models WHERE id=?', (model_id,)).fetchone():
+            raise ValueError('Choose a model from your library.')
+        if file_id:
+            f = c.execute("SELECT model_id FROM files WHERE id=? AND kind='model'", (file_id,)).fetchone()
+            if not f:
+                raise ValueError('Choose a model file from your library.')
+            if model_id and f[0] != model_id:
+                if 'file_id' not in p:
+                    file_id = None  # The model changed; the old file belonged to the previous one.
+                else:
+                    raise ValueError('Choose a file that belongs to the selected model.')
+            elif not model_id:
+                model_id = f[0]
+        if printer_id and not c.execute('SELECT id FROM printers WHERE id=?', (printer_id,)).fetchone():
+            raise ValueError('Choose one of your printers.')
+        return {
+            'title': title,
+            'model_id': model_id,
+            'file_id': file_id,
+            'printer_id': printer_id,
+            'print_minutes': minutes,
+            'notes': notes,
+        }
+
+    def group(c, project_id, stage, without=None):
+        return [
+            r[0]
+            for r in c.execute(
+                'SELECT id FROM plates WHERE project_id=? AND stage=? AND id IS NOT ? ORDER BY position,created_at',
+                (project_id, stage, without),
+            )
+        ]
+
+    def renumber(c, ids):
+        for n, pid in enumerate(ids):
+            c.execute('UPDATE plates SET position=? WHERE id=?', (n, pid))
+
+    def existing_project(c, id):
+        if not c.execute('SELECT id FROM projects WHERE id=?', (id,)).fetchone():
+            abort(404, 'Project not found.')
+
+    @app.post('/api/projects/<id>/plates')
+    def add_plate(id):
+        p = request.get_json()
+        with db() as c:
+            existing_project(c, id)
+            values = plate_values(c, p)
+            stage = stage_value(p.get('stage', 'Backlog'))
+            if c.execute('SELECT count(*) FROM plates WHERE project_id=?', (id,)).fetchone()[0] >= MAX_PLATES:
+                raise ValueError('Keep up to ' + str(MAX_PLATES) + ' plates in one project.')
+            plate_id = str(uuid.uuid4())
+            ids = group(c, id, stage)
+            c.execute(
+                'INSERT INTO plates(id,project_id,title,model_id,file_id,printer_id,print_minutes,stage,position,notes,created_at,updated_at) '
+                'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                (
+                    plate_id,
+                    id,
+                    values['title'],
+                    values['model_id'],
+                    values['file_id'],
+                    values['printer_id'],
+                    values['print_minutes'],
+                    stage,
+                    len(ids),
+                    values['notes'],
+                    now(),
+                    now(),
+                ),
+            )
+            if 'position' in p:
+                renumber(c, reorder(ids + [plate_id], plate_id, position_value(p['position'])))
+        return jsonify(id=plate_id), 201
+
+    @app.patch('/api/plates/<id>')
+    def edit_plate(id):
+        p = request.get_json()
+        with db() as c:
+            old = c.execute('SELECT * FROM plates WHERE id=?', (id,)).fetchone()
+            if not old:
+                abort(404, 'Plate not found.')
+            values = plate_values(c, p, dict(old))
+            project_id = reference(p['project_id']) if 'project_id' in p else old['project_id']
+            if project_id != old['project_id']:
+                if not project_id or not c.execute('SELECT id FROM projects WHERE id=?', (project_id,)).fetchone():
+                    raise ValueError('Choose an existing project.')
+            stage = stage_value(p['stage']) if 'stage' in p else old['stage']
+            c.execute(
+                'UPDATE plates SET title=?,model_id=?,file_id=?,printer_id=?,print_minutes=?,notes=?,project_id=?,stage=?,updated_at=? WHERE id=?',
+                (*values.values(), project_id, stage, now(), id),
+            )
+            moved = (project_id, stage) != (old['project_id'], old['stage'])
+            if moved or 'position' in p:
+                # Renumber both the column it left and the one it joined, in this one transaction.
+                target = group(c, project_id, stage, id)
+                position = position_value(p['position']) if 'position' in p else len(target)
+                renumber(c, reorder(target, id, position))
+                if moved:
+                    renumber(c, group(c, old['project_id'], old['stage'], id))
+        return jsonify(ok=True)
+
+    @app.delete('/api/plates/<id>')
+    def remove_plate(id):
+        with db() as c:
+            old = c.execute('SELECT project_id,stage FROM plates WHERE id=?', (id,)).fetchone()
+            if not old:
+                abort(404, 'Plate not found.')
+            c.execute('DELETE FROM plates WHERE id=?', (id,))
+            renumber(c, group(c, old['project_id'], old['stage']))
         return jsonify(ok=True)
