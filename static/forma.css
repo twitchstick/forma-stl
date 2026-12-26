@@ -2109,6 +2109,12 @@ body.viewing-board #error-banner,
 body.viewing-model #board {
   display: none !important;
 }
+/* On wide screens the header holds only the hidden menu button; the board has its own heading. */
+@media (min-width: 861px) {
+  body.viewing-board .page-heading {
+    display: none;
+  }
+}
 .projects-nav {
   margin-top: 14px;
 }
@@ -2427,8 +2433,20 @@ body.viewing-model #board {
   .board-actions .button {
     flex: 1;
   }
+  .board-chips {
+    flex-basis: 100%;
+  }
+  /* Room for Add to project next to Edit model on narrow phones. */
+  .model-page-bar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .model-page-bar .detail-actions {
+    margin-left: auto;
+  }
   .board-filters select {
     flex: 1;
+    min-width: 0;
   }
 }
 
