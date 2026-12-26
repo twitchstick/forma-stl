@@ -35,6 +35,11 @@ class ProjectTests(unittest.TestCase):
     def test_palette_and_stages(self):
         self.assertEqual(len(PROJECT_COLORS), 10)
         self.assertEqual(STAGES, ('Backlog', 'Ready', 'Queued', 'Printing', 'Done', 'Failed'))
+        # The board offers exactly the palette and columns the server accepts.
+        script = (Path(__file__).resolve().parent.parent / 'static' / 'projects.js').read_text()
+        for color in PROJECT_COLORS:
+            self.assertIn("'" + color + "'", script)
+        self.assertIn('[' + ', '.join("'" + s + "'" for s in STAGES) + ']', script)
 
     def test_create_list_rename_recolor_archive_delete(self):
         a = self.project()
