@@ -81,6 +81,10 @@ The SQLite database should live on a local Unraid pool/disk, not a remote SMB/NF
 
 Keep the app on your trusted LAN, VPN, or HTTPS reverse proxy. Use HTTPS for remote access. On first startup, `FORMA_USERNAME` and `FORMA_PASSWORD` seed the owner account. Forma refuses to start without a password. To run without sign-in on a fully trusted network anyway, set `FORMA_ALLOW_NO_PASSWORD=1`. Once saved, the account in `/data/forma.sqlite3` takes precedence over these environment variables; restarting or updating the container does not restore the old password. CSRF checks require same-origin browser requests and the `X-Forma-Request: 1` header for API writes.
 
+**Behind a reverse proxy:** set `FORMA_TRUSTED_PROXY` to the proxy's IP address as Forma sees it, and have the proxy send `X-Forwarded-For` and `X-Forwarded-Proto` and keep the original `Host`. Forma then limits wrong passwords for each visitor separately; without it, everyone behind the proxy shares one limit of ten in 15 minutes. Signing in at an `https://` address always uses a cookie that browsers never send over plain HTTP.
+
+**Without a password,** Forma answers only when it is opened by IP address, a name without dots such as `tower`, or a home-network name such as `tower.local`. This stops public websites from reading Forma through your browser. To use another name, list it in `FORMA_ALLOWED_HOSTS`, separated by commas.
+
 ## App icon and font
 
 Headings are set in Chakra Petch and everything else in Barlow. Both are bundled in `static/fonts` under the SIL Open Font License (`ChakraPetch-OFL.txt` and `Barlow-OFL.txt`), so pages make no requests to outside font services. The Unraid container label `net.unraid.docker.icon` and template `Icon` point to the copy of `static/app-icon.png` on GitHub, so they work for any server address. Set `FORMA_ICON_URL` for Compose to use a different icon. This one static logo is readable without signing in so Unraid can cache it; catalog data and other routes still require sign-in when a password is configured.
@@ -142,7 +146,7 @@ The folder watcher is enabled by default and checks every 15 minutes, including 
 
 Use **Select** above the catalog to select cards, then **Edit selected**. Select visible applies to the current filtered view; the selected count includes selections retained from other filters. Bulk changes are atomic and do not change file attachments or titles.
 
-Automatic thumbnails are generated on demand and cached in `/data/thumbnails`. Existing entries gain previews automatically without reimporting or changing originals. The cache can be removed safely while the container is stopped; it is rebuilt as cards are viewed. Geometry rendering is limited to 256 MB of model/archive data; embedded images are limited to 16 MB and can still be read from larger 3MF/ZIP files. STEP files and invalid/unsupported models need a manual cover photo. Generated thumbnails are disposable and are not included in full backups.
+Automatic thumbnails are generated on demand and cached in `/data/thumbnails`. Existing entries gain previews automatically without reimporting or changing originals. The cache can be removed safely while the container is stopped; it is rebuilt as cards are viewed. Geometry rendering is limited to 256 MB of model/archive data; embedded images are limited to 16 MB and 32 megapixels, must be PNG, JPG, WebP or GIF, and can still be read from larger 3MF/ZIP files. STEP files and invalid/unsupported models need a manual cover photo. Generated thumbnails are disposable and are not included in full backups.
 
 ## Update
 
@@ -150,7 +154,7 @@ Back up first. In Unraid, use **Docker → Check for updates**, then **Apply upd
 
 ## Local development and tests
 
-Python 3.9+ is supported; the Docker image uses Python 3.13.
+Use Python 3.13, the version in the Docker image.
 
 ```sh
 python3 -m venv .venv
@@ -159,6 +163,13 @@ pip install -r requirements.txt
 FORMA_DATA=./data FORMA_LIBRARY=/path/to/models HOST=127.0.0.1 python app.py
 # http://127.0.0.1:8080
 python -m unittest discover -s tests -v
+```
+
+`requirements.txt` lists the exact version and fingerprint of every library, so each build installs what was tested. To update libraries, change `requirements.in` if a new major version is wanted, then run the following and test again:
+
+```sh
+pip install pip-tools
+pip-compile --upgrade --generate-hashes --strip-extras requirements.in
 ```
 
 Forma runs Flask behind Waitress, without a JavaScript build step. No data is stored in browser local storage. External metadata/image fetches are size-limited, validate public IP addresses, and pin the validated address for every redirect hop. Page text is escaped before display; model files download as attachments.

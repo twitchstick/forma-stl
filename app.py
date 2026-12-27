@@ -237,7 +237,7 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
                 ) or request.path.startswith(('/models/', '/printers/', '/s/')):
                     return send_from_directory(app.static_folder, 'login.html'), 401
                 return jsonify(error='Sign in to Forma.', login_required=True), 401
-        if request.method in ('POST', 'PATCH', 'DELETE'):
+        if request.method not in ('GET', 'HEAD', 'OPTIONS'):
             origin = request.headers.get('Origin')
             if origin and urlsplit(origin).netloc != request.host:
                 abort(403, 'Cross-origin changes are not allowed.')
@@ -796,6 +796,21 @@ def require_password(app):
     )
 
 
+def proxy_options():
+    """Waitress settings for a reverse proxy, so each visitor has their own limit on wrong passwords.
+
+    Only a named proxy is believed. Anyone else could claim to be a new visitor on every guess.
+    """
+    proxy = os.environ.get('FORMA_TRUSTED_PROXY', '').strip()
+    if not proxy:
+        return {}
+    try:
+        ipaddress.ip_address(proxy)
+    except ValueError:
+        raise SystemExit("Set FORMA_TRUSTED_PROXY to your reverse proxy's IP address, such as 192.168.1.20.") from None
+    return {'trusted_proxy': proxy, 'trusted_proxy_headers': {'x-forwarded-for', 'x-forwarded-proto'}}
+
+
 def server_threads(camera_viewers):
     return int(os.environ.get('FORMA_THREADS', '0')) or 8 + camera_viewers
 
@@ -814,4 +829,5 @@ if __name__ == '__main__':
         # capped at FORMA_CAMERA_VIEWERS (default 6), so 8 threads always stay free for the app.
         threads=server_threads(MAX_VIEWERS),
         max_request_body_size=512 * 1024 * 1024,
+        **proxy_options(),
     )

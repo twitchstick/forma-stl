@@ -3,17 +3,26 @@
 import hashlib
 import hmac
 import io
+import ipaddress
 import os
 import re
 import secrets
 import time
 import uuid
+from urllib.parse import urlsplit
 from flask import abort, g, jsonify, request, send_file, send_from_directory
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from pictures import open_picture
+
 COOKIE = 'forma_session'
+# Over HTTPS the session gets its own cookie, which browsers never send over plain HTTP.
+# A separate name keeps sign-in working for owners who also open Forma by its http address.
+SECURE_COOKIE = '__Host-forma_session'
 MODE = 'forma_login_mode'
 DURATION = 14 * 86400
+# Endings that no public website can have.
+HOME_NAMES = ('.local', '.lan', '.home', '.internal', '.home.arpa', '.localdomain', '.localhost')
 
 
 class Account:
@@ -145,9 +154,10 @@ class Account:
         g.account_authenticated = False
         g.account_session_id = None
         if not self.enabled(row):
+            self.check_host()
             g.account_authenticated = True
             return True
-        token = request.cookies.get(COOKIE, '')
+        token = request.cookies.get(SECURE_COOKIE) or request.cookies.get(COOKIE, '')
         if token and len(token) < 100:
             with self.db() as c:
                 s = c.execute(
@@ -176,24 +186,49 @@ class Account:
             self.failure()
         return False
 
+    @staticmethod
+    def check_host():
+        """Without a password, answer only to names that belong to a home network.
+
+        A public website can point its own name at this server and have a visitor's browser
+        read Forma through it. With a password set, that browser is not signed in there.
+        """
+        host = urlsplit('//' + request.host).hostname or ''
+        extra = os.environ.get('FORMA_ALLOWED_HOSTS', '').lower().replace(',', ' ').split()
+        if '.' not in host or host.endswith(HOME_NAMES) or host in extra:
+            return
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            abort(403, 'Open Forma by its IP address, or add this name to FORMA_ALLOWED_HOSTS.')
+
+    @staticmethod
+    def over_https():
+        # A proxy that handles HTTPS passes requests on as plain HTTP; the browser's own Origin tells.
+        return request.is_secure or request.headers.get('Origin', '').startswith('https://')
+
     def cookies(self, response):
+        secure = self.over_https()
         if getattr(g, 'account_logout', False):
             response.delete_cookie(COOKIE, path='/')
+            response.delete_cookie(SECURE_COOKIE, path='/', secure=True)
             response.set_cookie(
-                MODE, '1', max_age=365 * 86400, httponly=True, samesite='Strict', secure=request.is_secure, path='/'
+                MODE, '1', max_age=365 * 86400, httponly=True, samesite='Strict', secure=secure, path='/'
             )
         elif getattr(g, 'account_new_token', None):
             response.set_cookie(
-                COOKIE,
+                SECURE_COOKIE if secure else COOKIE,
                 g.account_new_token,
                 max_age=DURATION,
                 httponly=True,
                 samesite='Strict',
-                secure=request.is_secure,
+                secure=secure,
                 path='/',
             )
+            if secure:
+                response.delete_cookie(COOKIE, path='/')  # Left from before Forma noticed HTTPS.
             response.set_cookie(
-                MODE, '1', max_age=365 * 86400, httponly=True, samesite='Strict', secure=request.is_secure, path='/'
+                MODE, '1', max_age=365 * 86400, httponly=True, samesite='Strict', secure=secure, path='/'
             )
         return response
 
@@ -355,7 +390,7 @@ class Account:
         @app.post('/api/account/avatar')
         def account_avatar_upload():
             request.max_content_length = 6 * 1024 * 1024
-            from PIL import Image, ImageOps
+            from PIL import ImageOps
 
             upload = request.files.get('avatar')
             if not upload:
@@ -364,10 +399,8 @@ class Account:
             if len(body) > 5 * 1024 * 1024:
                 raise ValueError('Choose a photo smaller than 5 MB.')
             try:
-                with Image.open(io.BytesIO(body)) as image:
-                    if image.format not in ('PNG', 'JPEG', 'WEBP', 'GIF') or image.width * image.height > 32_000_000:
-                        raise ValueError('Unsupported image.')
-                    image = ImageOps.fit(ImageOps.exif_transpose(image).convert('RGBA'), (256, 256))
+                with open_picture(body) as image:
+                    image = ImageOps.fit(image.convert('RGBA'), (256, 256))
                     result = io.BytesIO()
                     image.save(result, 'PNG')
             except Exception:

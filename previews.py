@@ -13,6 +13,7 @@ import zipfile
 from pathlib import Path
 
 import workers
+from pictures import open_picture
 
 MAX_MODEL_BYTES = 256 * 1024 * 1024
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
@@ -72,13 +73,12 @@ def embedded_image(archive):
 
 
 def normalize_image(body):
-    from PIL import Image, ImageOps
-
-    with Image.open(io.BytesIO(body)) as original:
-        if original.width * original.height > 32_000_000:
-            raise ValueError('Embedded image is too large.')
-        image = ImageOps.exif_transpose(original).convert('RGBA')
+    with open_picture(body) as image:
+        if image.mode not in ('RGB', 'RGBA') or 'transparency' in image.info:
+            image = image.convert('RGBA')
+        # Shrink before making any other copy: at full size each one can take 128 MB.
         image.thumbnail((720, 540))
+        image = image.convert('RGBA')
         # Keep clear backgrounds clear: the page puts its own color behind the picture.
         solid = image.getextrema()[3][0] == 255
         result = io.BytesIO()

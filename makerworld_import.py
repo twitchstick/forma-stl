@@ -128,6 +128,8 @@ class MakerWorldBridge:
         if request.method == 'OPTIONS':
             return
         if request.path == '/api/companion/connect' and request.method == 'POST':
+            # Anyone on the network can reach this one, so never read more than a code and a name.
+            request.max_content_length = 16384
             return
         auth = request.authorization
         value = auth.token if auth and auth.type == 'bearer' else ''
