@@ -425,7 +425,7 @@ class BoardTests(RecorderCase):
         self.assertEqual(plain_name('Plate 2', plate=False), 'plate 2')
         self.assertEqual([duration(m) for m in (0, 59, 60, 135)], ['0m', '59m', '1h', '2h 15m'])
         with self.recorder.db() as c:
-            self.assertIsNone(find_plate(c, 'x', '', set()))
+            self.assertIsNone(find_plate(c, 'x', '', {}))
 
 
 class PrinterAlertTests(RecorderCase):

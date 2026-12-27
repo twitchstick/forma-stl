@@ -22,6 +22,7 @@ PROJECT_COLORS = (
 )
 MAX_PROJECTS = 500
 MAX_PLATES = 1000  # per project
+MAX_COPIES = 999  # of one plate
 
 
 def flag(value):
@@ -91,6 +92,12 @@ def plate_number(value):
     return value
 
 
+def copies_value(value):
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_COPIES:
+        raise ValueError('Use a number of copies from 1 to ' + str(MAX_COPIES) + '.')
+    return value
+
+
 def reorder(items, id, position):
     """Return ids in their new order after moving id to position (clamped)."""
     rest = [i for i in items if i != id]
@@ -118,6 +125,32 @@ def move_plate(c, plate, stage, stamp):
     c.execute('UPDATE plates SET stage=?,updated_at=? WHERE id=?', (stage, stamp, plate['id']))
     renumber(c, group(c, plate['project_id'], stage, plate['id']) + [plate['id']])
     renumber(c, group(c, plate['project_id'], plate['stage'], plate['id']))
+
+
+def printed_copies(plate):
+    """Copies printed so far. In Done that is all of them, even if the owner ticked it early."""
+    return plate['copies'] if plate['stage'] == 'Done' else min(plate['copies_done'], plate['copies'])
+
+
+def set_printed(c, plate, done, stamp, otherwise=None):
+    """Store how many copies are printed. All of them means Done; else it goes to otherwise, or stays."""
+    done = max(0, min(done, plate['copies']))
+    c.execute('UPDATE plates SET copies_done=?,updated_at=? WHERE id=?', (done, stamp, plate['id']))
+    forget_counted(c, plate['id'], done)
+    stage = otherwise or ('Ready' if plate['stage'] == 'Done' else plate['stage'])
+    if done >= plate['copies']:
+        stage = 'Done'
+    if stage != plate['stage']:
+        move_plate(c, plate, stage, stamp)
+
+
+def forget_counted(c, plate_id, done):
+    """Never more counted prints than printed copies, or correcting one later would subtract twice."""
+    c.execute(
+        'UPDATE print_jobs SET counted=0 WHERE id IN '
+        '(SELECT id FROM print_jobs WHERE plate_id=? AND counted=1 ORDER BY started_at LIMIT -1 OFFSET ?)',
+        (plate_id, done),
+    )
 
 
 def register_projects(app, db, data, library, model, now):
@@ -292,6 +325,7 @@ def register_projects(app, db, data, library, model, now):
             'print_minutes': minutes,
             'notes': notes,
             'file_plate': number,
+            'copies': copies_value(p['copies']) if 'copies' in p else old.get('copies', 1),
         }
 
     def insert_plate(c, project_id, stage, values):
@@ -343,6 +377,9 @@ def register_projects(app, db, data, library, model, now):
             raise ValueError('Choose a 3MF file.')
         f = model_file(p['file_id'])
         found = {pl['index']: pl for pl in plates_in(f)}
+        copies = p.get('copies', {})  # {"2": 4}: plate 2 four times; any other plate once
+        if not isinstance(copies, dict):
+            raise ValueError('Send the copies as an object.')
         numbers = p.get('plates', list(found))
         if not isinstance(numbers, list) or not numbers or any(type(n) is not int or n not in found for n in numbers):
             raise ValueError('Choose plates that are in this file.')
@@ -361,17 +398,16 @@ def register_projects(app, db, data, library, model, now):
                 if not old or old['model_id'] != f['model_id']:
                     raise ValueError('That card has changed. Reload and try again.')
                 shared.update(printer_id=old['printer_id'], notes=old['notes'])
+                copies = {str(n): old['copies'] for n in found}
                 # One card cannot say which of its plates were printed, so only recorded prints count.
                 stage = old['stage'] if old['stage'] in ('Backlog', 'Ready', 'Queued') else 'Ready'
-                # Prints Forma recorded for the old card, by plate number; the newest one counts.
-                seen = {
-                    r['plate_number']: dict(r)
-                    for r in c.execute(
-                        'SELECT id,plate_number,state FROM print_jobs WHERE plate_id=? AND plate_number IS NOT NULL '
-                        "AND state IN ('success','printing','paused') ORDER BY started_at",
-                        (old['id'],),
-                    )
-                }
+                # Prints Forma recorded for the old card, by plate number.
+                for r in c.execute(
+                    'SELECT id,plate_number,state FROM print_jobs WHERE plate_id=? AND plate_number IS NOT NULL '
+                    "AND state IN ('success','printing','paused') ORDER BY started_at DESC",
+                    (old['id'],),
+                ).fetchall():
+                    seen.setdefault(r['plate_number'], []).append(dict(r))
                 c.execute('DELETE FROM plates WHERE id=?', (old['id'],))
                 renumber(c, group(c, id, old['stage']))
             have = {
@@ -381,13 +417,25 @@ def register_projects(app, db, data, library, model, now):
             room_for(c, id, len(new))
             for pl in new:
                 values = plate_values(
-                    c, {**shared, 'title': pl['title'], 'print_minutes': pl['minutes'], 'file_plate': pl['index']}
+                    c,
+                    {
+                        **shared,
+                        'title': pl['title'],
+                        'print_minutes': pl['minutes'],
+                        'file_plate': pl['index'],
+                        'copies': copies.get(str(pl['index']), 1),
+                    },
                 )
-                job = seen.get(pl['index'])
-                where = stage if not job else 'Done' if job['state'] == 'success' else 'Printing'
-                plate_id = insert_plate(c, id, where, values)
-                if job:
-                    c.execute('UPDATE print_jobs SET plate_id=? WHERE id=?', (plate_id, job['id']))
+                jobs = seen.get(pl['index'], [])
+                printed = [j['id'] for j in jobs if j['state'] == 'success'][: values['copies']]
+                where = 'Printing' if any(j['state'] != 'success' for j in jobs) else stage
+                if len(printed) == values['copies']:
+                    where = 'Done'
+                plate_id = insert_plate(c, id, where, {**values, 'copies_done': len(printed)})
+                for j in jobs:
+                    c.execute(
+                        'UPDATE print_jobs SET plate_id=?,counted=? WHERE id=?', (plate_id, j['id'] in printed, j['id'])
+                    )
         return jsonify(added=len(new), skipped=len(set(numbers)) - len(new)), 201
 
     @app.patch('/api/plates/<id>')
@@ -403,10 +451,26 @@ def register_projects(app, db, data, library, model, now):
                 if not project_id or not c.execute('SELECT id FROM projects WHERE id=?', (project_id,)).fetchone():
                     raise ValueError('Choose an existing project.')
             stage = stage_value(p['stage']) if 'stage' in p else old['stage']
+            done = old['copies_done']
+            if 'count' in p:  # One copy more or fewer, so two changes at once both count.
+                if type(p['count']) is not int or p['count'] not in (1, -1):
+                    raise ValueError('Count one copy at a time.')
+                done = printed_copies(old) + p['count']
+            elif values['copies'] != old['copies']:
+                done = printed_copies(old)
+            if stage == old['stage'] and ('count' in p or values['copies'] != old['copies']):
+                if done >= values['copies']:
+                    stage = 'Done'
+                elif stage == 'Done':
+                    stage = 'Ready'
+            if stage != 'Done' and done >= values['copies']:
+                done = 0  # Taken out of Done after every copy was printed: start over.
+            done = max(0, min(done, values['copies']))
             c.execute(
-                'UPDATE plates SET title=?,model_id=?,file_id=?,printer_id=?,print_minutes=?,notes=?,file_plate=?,project_id=?,stage=?,updated_at=? WHERE id=?',
-                (*values.values(), project_id, stage, now(), id),
+                'UPDATE plates SET title=?,model_id=?,file_id=?,printer_id=?,print_minutes=?,notes=?,file_plate=?,copies=?,project_id=?,stage=?,copies_done=?,updated_at=? WHERE id=?',
+                (*values.values(), project_id, stage, done, now(), id),
             )
+            forget_counted(c, id, done)
             moved = (project_id, stage) != (old['project_id'], old['stage'])
             if moved or 'position' in p:
                 # Renumber both the column it left and the one it joined, in this one transaction.

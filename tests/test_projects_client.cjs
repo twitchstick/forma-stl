@@ -86,6 +86,8 @@ const plate = (id, project_id, title, stage, position, extra = {}) => ({
   model_title: null,
   file_name: null,
   file_plate: null,
+  copies: 1,
+  copies_done: 0,
   live_percent: null,
   printed: null,
   created_at: '2026-12-0' + (1 + (position % 9)),
@@ -373,6 +375,7 @@ const titles = (stage) => [...column(stage).querySelectorAll('.plate-title')].ma
     file_id: 'f1',
     printer_id: 'pr2',
     print_minutes: 70,
+    copies: 1,
     stage: 'Ready',
     notes: 'Matte PLA',
   });
@@ -397,6 +400,7 @@ const titles = (stage) => [...column(stage).querySelectorAll('.plate-title')].ma
     file_id: 'f3',
     printer_id: 'pr2',
     print_minutes: 45,
+    copies: 1,
     stage: 'Queued',
     notes: '',
     project_id: 'p2',
@@ -554,6 +558,31 @@ const titles = (stage) => [...column(stage).querySelectorAll('.plate-title')].ma
   box('k1').click();
   await settle();
   assert.deepEqual(last('PATCH', /plates\/k1$/).body, { stage: 'Ready' });
+  // Several copies: a count with − and +, and totals that count every copy.
+  const k2 = projects[0].plates.find((pl) => pl.id === 'k2');
+  Object.assign(k2, { copies: 4, copies_done: 1, stage: 'Ready', live_percent: null });
+  $('#projects-button').click();
+  await settle();
+  const counts = () => [...tile('k2').querySelectorAll('.copy-count button')].map((b) => b.disabled);
+  assert.equal(tile('k3').querySelector('.copy-count'), null);
+  assert.equal(tile('k2').querySelector('.copy-count span').textContent, '1 of 4');
+  assert.equal(tile('k2').querySelector('.tile-state').textContent, '3 left to print');
+  assert.equal(tile('k2').querySelector('.plate-meta').textContent, '30m each');
+  assert.equal(list('p1').querySelector('.project-count').textContent, '2 of 7 printed · 2h 30m to go');
+  assert.deepEqual(counts(), [false, false]);
+  tile('k2').querySelector('[data-count="1"]').click();
+  await settle();
+  assert.deepEqual(last('PATCH', /plates\/k2$/).body, { count: 1 });
+  assert.equal(w.document.activeElement.dataset.count, '1');
+  Object.assign(k2, { stage: 'Done' });
+  $('#projects-button').click();
+  await settle();
+  assert.equal(tile('k2').querySelector('.copy-count span').textContent, '4 of 4');
+  assert.equal(tile('k2').querySelector('.tile-state').textContent, 'All printed');
+  assert.deepEqual(counts(), [false, true]);
+  $('[data-edit-plate="k2"]').click();
+  assert.equal($('#plate-copies').value, '4');
+  $('#plate-dialog').close();
   // A card for a whole file can be split into its plates.
   assert.match(tile('w').textContent, /This file has 3 plates/);
   $('[data-split-plate="w"]').click();
@@ -565,7 +594,7 @@ const titles = (stage) => [...column(stage).querySelectorAll('.plate-title')].ma
   await settle();
   assert.equal($('#plate-file').value, 'f1'); // The only 3MF among the model's files.
   assert.equal($('#plate-pick-heading').textContent, 'This file has 3 plates');
-  const picks = () => $$('#plate-pick-list input').map((i) => [i.value, i.checked, i.disabled]);
+  const picks = () => $$('#plate-pick-list input[type=checkbox]').map((i) => [i.value, i.checked, i.disabled]);
   assert.deepEqual(picks(), [
     ['1', false, true],
     ['2', false, true],
@@ -577,13 +606,15 @@ const titles = (stage) => [...column(stage).querySelectorAll('.plate-title')].ma
   change($('#plate-project'), 'p3');
   assert.deepEqual(picks().map((x) => x[1]), [true, true, true]);
   assert.equal($('#plate-pick-list b'), null);
-  $('#plate-pick-list input[value="2"]').checked = false;
+  $('#plate-pick-list input[type=checkbox][value="2"]').checked = false;
+  $('[data-copies="3"]').value = '4';
   change($('#plate-printer'), 'pr1');
   submit($('#plate-form'));
   await settle();
   assert.deepEqual(last('POST', /p3\/file-plates$/).body, {
     file_id: 'f1',
     plates: [1, 3],
+    copies: { 1: 1, 3: 4 },
     printer_id: 'pr1',
     stage: 'Ready',
     notes: '',

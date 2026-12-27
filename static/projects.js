@@ -82,8 +82,16 @@ function plateThumb(plate) {
   if (canPreview(m)) return `<img class="plate-thumb" data-thumbnail="/api/models/${m.id}/thumbnail" alt="">`;
   return '';
 }
+// Copies of a plate: how many are printed, and the time every remaining one takes.
+const plateDone = (pl) => pl.stage === 'Done';
+const copiesPrinted = (pl) => (plateDone(pl) ? pl.copies : pl.copies_done);
+const copiesLeft = (pl) => pl.copies - copiesPrinted(pl);
+const eachTime = (pl) => pl.print_minutes && formatMinutes(pl.print_minutes) + (pl.copies > 1 ? ' each' : '');
+const sum = (items, value) => items.reduce((n, item) => n + value(item), 0);
 function plateCard(plate, project) {
-  const meta = [plate.printer_name, formatMinutes(plate.print_minutes)].filter(Boolean).join(' · ');
+  const meta = [plate.copies > 1 && `${copiesPrinted(plate)} of ${plate.copies} printed`, plate.printer_name, eachTime(plate)]
+    .filter(Boolean)
+    .join(' · ');
   const moves = PLATE_STAGES.filter((s) => s !== plate.stage)
     .map((s) => `<option value="${s}">${s}</option>`)
     .join('');
@@ -109,26 +117,34 @@ let boardView = 'checklist';
 try {
   if (localStorage.getItem('forma-projects-view') === 'board') boardView = 'board';
 } catch {}
-const plateDone = (pl) => pl.stage === 'Done';
 function plateState(pl) {
+  const several = pl.copies > 1;
   if (plateDone(pl)) {
-    if (!pl.printed) return ['done', 'Printed'];
+    if (!pl.printed) return ['done', several ? 'All printed' : 'Printed'];
     const day = new Date(pl.printed.at).toLocaleDateString([], { month: 'short', day: 'numeric' });
-    return ['done', `Printed ${day} · ${pl.printed.printer}`];
+    return ['done', `${several ? 'All printed' : 'Printed'} ${day} · ${pl.printed.printer}`];
   }
   if (pl.stage === 'Printing') return ['printing', pl.live_percent == null ? 'Printing' : `Printing · ${pl.live_percent}%`];
-  if (pl.stage === 'Failed') return ['failed', 'Failed · print again'];
-  return ['todo', pl.stage === 'Queued' ? 'Queued' : 'Not printed'];
+  if (pl.stage === 'Failed') return ['failed', several ? 'Last one failed · print again' : 'Failed · print again'];
+  if (pl.stage === 'Queued') return ['todo', 'Queued'];
+  return ['todo', pl.copies_done ? `${copiesLeft(pl)} left to print` : 'Not printed'];
 }
 function plateTile(pl) {
   const [key, label] = plateState(pl),
     done = key === 'done',
     title = escapeHTML(pl.title),
     id = escapeHTML(pl.id);
-  const extra = done ? '' : [formatMinutes(pl.print_minutes), pl.printer_name].filter(Boolean).join(' · ');
+  const extra = done ? '' : [eachTime(pl), pl.printer_name].filter(Boolean).join(' · '),
+    printed = copiesPrinted(pl),
+    all = pl.copies > 1 ? 'all copies printed' : 'printed';
+  const counter =
+    pl.copies > 1
+      ? `<div class="copy-count" role="group" aria-label="Copies of ${title} printed"><button data-count="-1" data-count-plate="${id}" aria-label="One fewer printed" ${printed ? '' : 'disabled'}>−</button><span>${printed} of ${Number(pl.copies)}</span><button data-count="1" data-count-plate="${id}" aria-label="One more printed" ${done ? 'disabled' : ''}>+</button></div>`
+      : '';
   return (
-    `<li class="plate-tile is-${key}" data-tile="${id}"><button class="plate-check" role="checkbox" aria-checked="${done}" data-check-plate="${id}" aria-label="${title}: printed" title="${done ? 'Mark as not printed' : 'Mark as printed'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></button>` +
+    `<li class="plate-tile is-${key}" data-tile="${id}"><button class="plate-check" role="checkbox" aria-checked="${done}" data-check-plate="${id}" aria-label="${title}: ${all}" title="${done ? 'Mark as not printed' : 'Mark as ' + all}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></button>` +
     `<div class="tile-picture">${plateThumb(pl)}</div><div class="tile-main"><button class="plate-title" data-edit-plate="${id}">${title}</button><small class="tile-state">${escapeHTML(label)}</small>${extra ? `<small class="plate-meta">${escapeHTML(extra)}</small>` : ''}` +
+    counter +
     (pl.file_plates > 1
       ? `<button class="tile-split" data-split-plate="${id}">This file has ${Number(pl.file_plates)} plates. Track each one</button>`
       : '') +
@@ -137,9 +153,10 @@ function plateTile(pl) {
 }
 function projectList(project) {
   const plates = project.plates.filter(visiblePlate),
-    done = plates.filter(plateDone).length,
-    left = plates.length - done,
-    minutes = plates.filter((pl) => !plateDone(pl)).reduce((n, pl) => n + (pl.print_minutes || 0), 0),
+    total = sum(plates, (pl) => pl.copies),
+    done = sum(plates, copiesPrinted),
+    left = total - done,
+    minutes = sum(plates, (pl) => copiesLeft(pl) * (pl.print_minutes || 0)),
     id = escapeHTML(project.id);
   // Plates stay in the order the slicer shows them, under their model; printing one never moves it.
   const groups = new Map();
@@ -156,21 +173,21 @@ function projectList(project) {
       : groups.size > 1
         ? 'Other plates'
         : '';
-    const count = groups.size > 1 ? `<span>${items.filter(plateDone).length} of ${items.length}</span>` : '';
+    const count = groups.size > 1 ? `<span>${sum(items, copiesPrinted)} of ${sum(items, (pl) => pl.copies)}</span>` : '';
     return (heading ? `<h4 class="tile-heading">${heading}${count}</h4>` : '') + `<ul class="plate-tiles">${items.map(plateTile).join('')}</ul>`;
   });
   let summary = 'No plates yet';
   if (plates.length)
     summary = left
-      ? `${done} of ${plates.length} printed` + (minutes ? ` · ${formatMinutes(minutes)} to go` : '')
-      : plates.length === 1
+      ? `${done} of ${total} printed` + (minutes ? ` · ${formatMinutes(minutes)} to go` : '')
+      : total === 1
         ? 'Printed'
-        : `All ${plates.length} plates printed`;
+        : `All ${total} plates printed`;
   return (
     `<section class="project-list${plates.length && !left ? ' is-complete' : ''}" data-project-list="${id}" data-color="${escapeHTML(project.color)}">` +
     `<header><button class="project-name" data-edit-project="${id}" title="Edit project"><i class="project-dot"></i>${escapeHTML(project.name)}</button><span class="project-count">${escapeHTML(summary)}</span><button class="button secondary" data-add-plate="${id}" data-stage="Ready" aria-label="Add plates to ${escapeHTML(project.name)}">Add plates</button></header>` +
     (plates.length
-      ? `<div class="project-progress" role="progressbar" aria-label="Plates printed in ${escapeHTML(project.name)}" aria-valuemin="0" aria-valuemax="${plates.length}" aria-valuenow="${done}"><span data-done="${(100 * done) / plates.length}"></span></div>`
+      ? `<div class="project-progress" role="progressbar" aria-label="Plates printed in ${escapeHTML(project.name)}" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${done}"><span data-done="${(100 * done) / total}"></span></div>`
       : '') +
     lists.join('') +
     '</section>'
@@ -195,6 +212,17 @@ async function togglePlate(id) {
   $$('[data-check-plate]')
     .find((b) => b.dataset.checkPlate === id)
     ?.focus();
+}
+// One copy more or fewer. The server counts, so a print finishing meanwhile is not lost.
+async function countCopy(id, count) {
+  try {
+    await api('/api/plates/' + id, { method: 'PATCH', body: JSON.stringify({ count }) });
+  } catch (error) {
+    notify(error.message);
+  }
+  await loadBoard();
+  const buttons = $$('[data-count-plate]').filter((b) => b.dataset.countPlate === id && !b.disabled);
+  (buttons.find((b) => Number(b.dataset.count) === count) || buttons[0])?.focus();
 }
 async function splitPlate(id) {
   const plate = findPlate(id);
@@ -264,7 +292,7 @@ function renderBoard() {
         const plates = project.plates.filter((pl) => pl.stage === stage && visiblePlate(pl));
         if (!plates.length) return '';
         count += plates.length;
-        minutes += plates.reduce((n, pl) => n + (pl.print_minutes || 0), 0);
+        minutes += sum(plates, (pl) => (plateDone(pl) ? pl.copies : copiesLeft(pl)) * (pl.print_minutes || 0));
         return (
           `<div class="project-group" data-group-project="${escapeHTML(project.id)}" data-color="${escapeHTML(project.color)}"><div class="group-heading"><button class="group-name" data-edit-project="${escapeHTML(project.id)}" title="Edit project"><i class="project-dot"></i>${escapeHTML(project.name)}</button><button class="group-add" data-add-plate="${escapeHTML(project.id)}" data-stage="${stage}" aria-label="Add a plate to ${escapeHTML(project.name)} in ${stage}">+</button></div>` +
           plates.map((pl) => plateCard(pl, project)).join('') +
@@ -431,12 +459,13 @@ function showFilePlates() {
     ? filePlates
         .map((p) => {
           const already = have.has(p.index);
-          return `<label class="pick-plate"><input type="checkbox" value="${Number(p.index)}" ${already ? 'disabled' : 'checked'}>${p.picture ? `<img src="/api/files/${escapeHTML(fileId)}/plates/${Number(p.index)}/picture" alt="" loading="lazy">` : '<i></i>'}<span>${escapeHTML(p.title)}<small>${already ? 'Already in this project' : formatMinutes(p.minutes)}</small></span></label>`;
+          return `<div class="pick-row"><label class="pick-plate"><input type="checkbox" value="${Number(p.index)}" ${already ? 'disabled' : 'checked'}>${p.picture ? `<img src="/api/files/${escapeHTML(fileId)}/plates/${Number(p.index)}/picture" alt="" loading="lazy">` : '<i></i>'}<span>${escapeHTML(p.title)}<small>${already ? 'Already in this project' : formatMinutes(p.minutes)}</small></span></label>${already ? '' : `<label class="pick-copies">Copies<input type="number" data-copies="${Number(p.index)}" value="1" min="1" max="999" step="1" required inputmode="numeric" aria-label="Copies of ${escapeHTML(p.title)}"></label>`}</div>`;
         })
         .join('')
     : '';
   // Title and time come from the file, plate by plate.
-  $('#plate-title-row').hidden = $('#plate-time-row').hidden = separate;
+  $('#plate-title-row').hidden = $('#plate-time-row').hidden = $('#plate-copies-row').hidden = separate;
+  $('#plate-copies').disabled = separate;
   $('#plate-form').elements.title.required = !separate;
   $('#plate-slice-row').hidden = separate || slicedPlates.length < 2;
   if (!editingPlateId) $('#save-plate').textContent = separate ? 'Add plates' : 'Add plate';
@@ -500,6 +529,7 @@ function openPlateDialog({ plate = null, projectId = '', stage = 'Backlog', mode
   form.elements.title.value = plate ? plate.title : '';
   if (!plate && modelId) form.elements.title.value = models.find((m) => m.id === modelId)?.title.slice(0, 200) || '';
   setTime(plate?.print_minutes);
+  $('#plate-copies').value = plate?.copies || 1;
   form.elements.notes.value = plate?.notes || '';
   $('#plate-heading').textContent = plate ? 'Edit plate' : 'Add plates';
   $('#save-plate').textContent = plate ? 'Save plate' : 'Add plate';
@@ -544,12 +574,13 @@ $('#plate-form').onsubmit = async (e) => {
     file_id: $('#plate-model').value ? $('#plate-file').value || null : null,
     printer_id: $('#plate-printer').value || null,
     print_minutes: hours * 60 + mins || null,
+    copies: Number($('#plate-copies').value),
     stage: $('#plate-stage').value,
     notes: form.elements.notes.value,
   };
   const projectId = $('#plate-project').value,
     separate = addingSeparately(),
-    picked = $$('#plate-pick-list input:checked').map((input) => Number(input.value));
+    picked = $$('#plate-pick-list input[type=checkbox]:checked').map((input) => Number(input.value));
   if (editingPlateId) payload.project_id = projectId;
   if (separate && !picked.length) {
     $('#plate-message').textContent = 'Choose at least one plate.';
@@ -563,6 +594,7 @@ $('#plate-form').onsubmit = async (e) => {
         body: JSON.stringify({
           file_id: payload.file_id,
           plates: picked,
+          copies: Object.fromEntries(picked.map((n) => [n, Number($(`[data-copies="${n}"]`).value)])),
           printer_id: payload.printer_id,
           stage: payload.stage,
           notes: payload.notes,
@@ -604,6 +636,8 @@ function boardClick(e) {
   const check = e.target.closest('[data-check-plate]'),
     split = e.target.closest('[data-split-plate]');
   if (check) return togglePlate(check.dataset.checkPlate);
+  const count = e.target.closest('[data-count-plate]');
+  if (count) return countCopy(count.dataset.countPlate, Number(count.dataset.count));
   if (split) return splitPlate(split.dataset.splitPlate);
   const editPlate = e.target.closest('[data-edit-plate]'),
     editProject = e.target.closest('[data-edit-project]'),

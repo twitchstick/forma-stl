@@ -3703,6 +3703,35 @@ body.viewing-model #history {
 .is-failed .tile-state {
   color: var(--danger);
 }
+.copy-count {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  justify-content: space-between;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.copy-count button {
+  justify-content: center;
+  width: 40px;
+  height: 36px;
+  border-radius: 999px;
+  color: var(--ink);
+  font-size: 18px;
+  line-height: 1;
+  text-align: center;
+}
+.copy-count button:hover:not(:disabled) {
+  background: var(--raised);
+}
+.copy-count button:disabled {
+  opacity: 0.3;
+}
 .tile-split {
   margin-top: 6px;
   color: var(--accent);
@@ -3781,6 +3810,33 @@ body.viewing-model #history {
   color: var(--ink);
   font-weight: 400;
 }
+.pick-row {
+  display: flex;
+  padding-right: 6px;
+  align-items: center;
+  gap: 10px;
+}
+.pick-row .pick-plate {
+  flex: 1;
+  min-width: 0;
+}
+.pick-copies {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.pick-plate input {
+  flex: none;
+}
+.pick-copies input {
+  width: 62px;
+  margin: 0;
+  padding: 6px 8px;
+}
 .pick-plate img,
 .pick-plate i {
   flex: none;
@@ -3819,5 +3875,12 @@ body.viewing-model #history {
   .plate-tiles {
     grid-template-columns: 1fr 1fr;
     gap: 10px;
+  }
+}
+@media (max-width: 600px) {
+  .pick-copies {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
   }
 }

@@ -309,9 +309,143 @@ class ProjectPlateTests(RecorderCase):
         self.assertEqual(self.stages(), {1: 'Ready', 2: 'Printing', 3: 'Ready'})
         self.assertEqual(self.plates()[1]['live_percent'], 0)
 
+    # ---------- Copies ----------
+
+    def edit(self, plate, status=200, **values):
+        r = self.c.patch('/api/plates/' + plate, json=values, headers=self.h)
+        self.assertEqual(r.status_code, status, r.json)
+
+    def counted(self):
+        return [(pl['copies_done'], pl['copies'], pl['stage']) for pl in self.plates()]
+
+    def copies(self, copies=3):
+        _, file = self.lamp()
+        self.add(file_id=file, plates=[1], copies={'1': copies})
+        return self.plates()[0]['id']
+
+    def correct(self, job, state):
+        r = self.c.patch('/api/print-jobs/' + job['id'], json={'state': state}, headers=self.h)
+        self.assertEqual(r.status_code, 200, r.json)
+
+    def test_every_finished_print_counts_one_copy(self):
+        id = self.printer()
+        self.copies(3)
+        self.idle(id)
+        self.print_plate(id, 'lamp v2', 1)
+        self.assertEqual(self.counted(), [(1, 3, 'Ready')])
+        self.print_plate(id, 'lamp v2', 1, 'FAILED')
+        self.assertEqual(self.counted(), [(1, 3, 'Failed')])
+        self.print_plate(id, 'lamp v2', 1, 'FAILED', print_error=CANCEL)
+        self.assertEqual(self.counted(), [(1, 3, 'Ready')])
+        self.print_plate(id, 'lamp v2', 1)
+        self.print_plate(id, 'lamp v2', 1)
+        self.assertEqual(self.counted(), [(3, 3, 'Done')])
+        self.print_plate(id, 'lamp v2', 1)  # One more than asked for.
+        self.assertEqual(self.counted(), [(3, 3, 'Done')])
+
+    def test_copies_on_two_printers_at_once(self):
+        a, b = self.printer(), self.printer('Desk X1C', '01P00A000000002')
+        self.copies(2)
+        self.idle(a)
+        self.idle(b)
+        path = '/data/Metadata/plate_1.gcode'
+        self.start_print(a, 'lamp v2', gcode_file=path)
+        self.start_print(b, 'lamp v2', gcode_file=path)
+        self.assertEqual([bool(j['plate_id']) for j in self.jobs()], [True, True])
+        self.report(a, gcode_state='FINISH')
+        for _ in range(4):
+            self.look()
+        self.assertEqual(self.counted(), [(1, 2, 'Printing')])
+        self.report(b, gcode_state='FINISH')
+        for _ in range(4):
+            self.look()
+        self.assertEqual(self.counted(), [(2, 2, 'Done')])
+
+    def test_no_more_prints_are_linked_than_copies_wanted(self):
+        a, b = self.printer(), self.printer('Desk X1C', '01P00A000000002')
+        self.copies(1)
+        self.idle(a)
+        self.idle(b)
+        for id in (a, b):
+            self.start_print(id, 'lamp v2', gcode_file='/data/Metadata/plate_1.gcode')
+        self.assertEqual(sorted(bool(j['plate_id']) for j in self.jobs()), [False, True])
+
+    def test_counting_by_hand(self):
+        plate = self.copies(2)
+        self.edit(plate, count=-1)
+        self.assertEqual(self.counted(), [(0, 2, 'Ready')])
+        self.edit(plate, count=1)
+        self.edit(plate, count=1)
+        self.assertEqual(self.counted(), [(2, 2, 'Done')])
+        self.edit(plate, count=1)
+        self.edit(plate, count=-1)
+        self.assertEqual(self.counted(), [(1, 2, 'Ready')])
+        # Ticking everything and taking it back returns to the real count.
+        self.edit(plate, stage='Done')
+        self.edit(plate, stage='Ready')
+        self.assertEqual(self.counted(), [(1, 2, 'Ready')])
+        # After every copy was printed, taking it back starts over.
+        self.edit(plate, count=1)
+        self.edit(plate, stage='Ready')
+        self.assertEqual(self.counted(), [(0, 2, 'Ready')])
+        for bad in ({'count': 2}, {'count': True}, {'count': '1'}, {'copies': 0}, {'copies': 1000}, {'copies': None}):
+            self.edit(plate, 400, **bad)
+
+    def test_changing_how_many_are_wanted(self):
+        plate = self.plate(self.board, 'Hook', stage='Done')
+        self.edit(plate, copies=3, stage='Done')  # The dialog sends the column along.
+        self.assertEqual(self.counted(), [(1, 3, 'Ready')])
+        self.edit(plate, count=1)
+        self.edit(plate, copies=2, stage='Ready')
+        self.assertEqual(self.counted(), [(2, 2, 'Done')])
+        self.edit(plate, copies=1)
+        self.assertEqual(self.counted(), [(1, 1, 'Done')])
+
+    def test_correcting_a_result_corrects_the_count_once(self):
+        id = self.printer()
+        plate = self.copies(2)
+        self.idle(id)
+        self.print_plate(id, 'lamp v2', 1)
+        self.print_plate(id, 'lamp v2', 1)
+        newest, oldest = self.jobs()
+        self.correct(newest, 'failed')
+        self.assertEqual(self.counted(), [(1, 2, 'Failed')])
+        self.correct(newest, 'cancelled')
+        self.assertEqual(self.counted(), [(1, 2, 'Failed')])
+        self.correct(newest, 'success')
+        self.assertEqual(self.counted(), [(2, 2, 'Done')])
+        # Already taken off by hand: correcting the print does not take it off again.
+        self.edit(plate, count=-1)
+        self.correct(newest, 'failed')
+        self.assertEqual(self.counted(), [(1, 2, 'Ready')])
+        self.correct(oldest, 'failed')
+        self.assertEqual(self.counted(), [(0, 2, 'Ready')])
+
+    def test_copies_when_adding_and_splitting(self):
+        id = self.printer()
+        model, file = self.lamp()
+        self.add(400, file_id=file, copies=[2])
+        self.add(400, file_id=file, copies={'1': 0})
+        self.assertEqual(self.plates(), [])
+        card = self.plate(self.board, 'Desk lamp', model_id=model, copies=3)
+        self.idle(id)
+        for number in (1, 1, 2):
+            self.print_plate(id, 'Desk lamp', number)
+        self.assertEqual(self.counted(), [(3, 3, 'Done')])
+        self.add(file_id=file, replace=card)
+        self.assertEqual(self.counted(), [(2, 3, 'Ready'), (1, 3, 'Ready'), (0, 3, 'Ready')])
+        self.correct(self.jobs()[0], 'failed')
+        self.assertEqual(self.counted()[1], (0, 3, 'Ready'))
+
     def test_older_database_gains_the_columns(self):
         with self.recorder.db() as c:
-            for table, column in (('plates', 'file_plate'), ('print_jobs', 'plate_number')):
+            for table, column in (
+                ('plates', 'file_plate'),
+                ('print_jobs', 'plate_number'),
+                ('plates', 'copies'),
+                ('plates', 'copies_done'),
+                ('print_jobs', 'counted'),
+            ):
                 self.assertIn(column, {r[1] for r in c.execute(f'PRAGMA table_info({table})')})
 
 

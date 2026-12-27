@@ -17,7 +17,7 @@ from flask import abort, jsonify, request, send_file, send_from_directory
 
 from catalog_tools import text
 from printer_status import ACTIVE_STATES, HMS_KNOWN_TEXT
-from projects import move_plate, reference
+from projects import move_plate, reference, set_printed
 
 POLL_SECONDS = 5
 PHOTO_FOLDER = 'print-photos'
@@ -96,7 +96,18 @@ def number_in_name(value):
     return int(re.search(r'\d+', found[0])[0]) if found else None
 
 
-def find_plate(c, printer_id, job_name, taken, started=None, number=None, model_id=None):
+def running_prints(c, without=None):
+    """{plate id: how many prints of it are running now}"""
+    return dict(
+        c.execute(
+            "SELECT plate_id,count(*) FROM print_jobs WHERE plate_id IS NOT NULL AND state IN ('printing','paused') "
+            'AND id IS NOT ? GROUP BY plate_id',
+            (without,),
+        ).fetchall()
+    )
+
+
+def find_plate(c, printer_id, job_name, running, started=None, number=None, model_id=None):
     """The one plate a print clearly belongs to, or None. A wrong guess is worse than none."""
     number = number or number_in_name(job_name)
     rows = [
@@ -109,7 +120,9 @@ def find_plate(c, printer_id, job_name, taken, started=None, number=None, model_
             (printer_id,),
         )
         # A card for plate 2 of a file is only ever plate 2.
-        if r['id'] not in taken and (not r['file_plate'] or not number or r['file_plate'] == number)
+        # Every copy still to print can run at the same time, on different printers.
+        if running.get(r['id'], 0) < r['copies'] - r['copies_done']
+        and (not r['file_plate'] or not number or r['file_plate'] == number)
     ]
 
     def best_of(matches):
@@ -165,6 +178,7 @@ def find_plate(c, printer_id, job_name, taken, started=None, number=None, model_
             r
             for r in rows
             if r['stage'] == 'Printing'
+            and r['id'] not in running
             and r['printer_id'] == printer_id
             and epoch(r['updated_at']) >= started - PLATE_FRESH
         ]
@@ -194,6 +208,33 @@ def find_model(c, job_name):
             if found:
                 return found.pop() if len(found) == 1 else None
     return None
+
+
+def count_print(c, plate, job, stamp, otherwise):
+    """One more copy of this plate is printed; otherwise is where it waits for the rest."""
+    job['counted'] = 1
+    c.execute('UPDATE print_jobs SET counted=1 WHERE id=?', (job['id'],))
+    set_printed(c, plate, plate['copies_done'] + 1, stamp, otherwise)
+
+
+def recount(c, job, stamp):
+    """The owner corrected a print's result: its plate's count follows."""
+    plate = c.execute('SELECT * FROM plates WHERE id=?', (job['plate_id'],)).fetchone()
+    if not plate:
+        return
+    waiting = None if plate['id'] in running_prints(c, job['id']) else 'Ready'
+    if job['state'] == 'success' and not job['counted'] and plate['stage'] != 'Done':
+        count_print(c, plate, job, stamp, waiting if plate['stage'] in ('Failed', 'Printing') else None)
+    elif job['state'] != 'success' and job['counted']:
+        c.execute('UPDATE print_jobs SET counted=0 WHERE id=?', (job['id'],))
+        if plate['stage'] == 'Done' and plate['copies_done'] < plate['copies']:
+            # The owner ticked the whole plate; that still stands.
+            c.execute('UPDATE plates SET copies_done=max(copies_done-1,0) WHERE id=?', (plate['id'],))
+            return
+        back = None  # A plate that was not finished yet stays where it is.
+        if plate['stage'] == 'Done':
+            back = 'Printing' if not waiting else 'Failed' if job['state'] == 'failed' else 'Ready'
+        set_printed(c, plate, plate['copies_done'] - 1, stamp, back)
 
 
 def sync_model_log(c, job, stamp):
@@ -385,14 +426,15 @@ class PrintRecorder:
         """Link the print to its plate and model, and move the plate to Printing."""
         job['model_id'] = job['model_id'] or find_model(c, job['name'])
         if not job['plate_id'] and self.alerts.settings()['auto_board']:
-            taken = {
-                r[0]
-                for r in c.execute(
-                    "SELECT plate_id FROM print_jobs WHERE plate_id IS NOT NULL AND state IN ('printing','paused')"
-                )
-            }
+            running = running_prints(c)
             plate = find_plate(
-                c, job['printer_id'], job['name'], taken, epoch(job['started_at']), job['plate_number'], job['model_id']
+                c,
+                job['printer_id'],
+                job['name'],
+                running,
+                epoch(job['started_at']),
+                job['plate_number'],
+                job['model_id'],
             )
             # A finished print only claims a plate the owner had already put on the printer,
             # or whose number in the file is the one that was printed.
@@ -402,7 +444,8 @@ class PrintRecorder:
                 job['model_id'] = job['model_id'] or plate['model_id']
                 if plate['stage'] != 'Printing':
                     move_plate(c, plate, 'Printing', iso(now))
-                if not plate['printer_id']:
+                # Several copies may be spread over printers, so they are not tied to the first one.
+                if not plate['printer_id'] and plate['copies'] == 1:
                     c.execute('UPDATE plates SET printer_id=? WHERE id=?', (job['printer_id'], plate['id']))
         c.execute(
             'UPDATE print_jobs SET plate_id=?,model_id=? WHERE id=?', (job['plate_id'], job['model_id'], job['id'])
@@ -418,7 +461,7 @@ class PrintRecorder:
             if job['plate_id'] and (name != job['name'] or (job['plate_number'] and number != job['plate_number'])):
                 # The plate was picked from leftovers: put it back and look again.
                 wrong = c.execute('SELECT * FROM plates WHERE id=?', (job['plate_id'],)).fetchone()
-                if wrong and wrong['stage'] == 'Printing':
+                if wrong and wrong['stage'] == 'Printing' and wrong['id'] not in running_prints(c, job['id']):
                     move_plate(c, wrong, 'Ready', iso(now))
                 job['plate_id'] = job['model_id'] = None
             job['name'], job['plate_number'] = name, number
@@ -511,7 +554,12 @@ class PrintRecorder:
             plate = c.execute('SELECT * FROM plates WHERE id=?', (job['plate_id'],)).fetchone()
             # Only if it is still where Forma left it: a plate the owner moved stays put.
             if plate and plate['stage'] == 'Printing':
-                move_plate(c, plate, stage, iso(now))
+                # Another copy may still be printing elsewhere.
+                stage = 'Printing' if plate['id'] in running_prints(c, job['id']) else stage
+                if result == 'success':
+                    count_print(c, plate, job, iso(now), 'Printing' if stage == 'Printing' else 'Ready')
+                elif stage != 'Printing':
+                    move_plate(c, plate, stage, iso(now))
         sync_model_log(c, job, iso(now))
         if result in ('success', 'failed'):
             minutes = (epoch(job['ended_at']) - epoch(job['started_at'])) / 60
@@ -688,7 +736,7 @@ def register_print_history(app, db, data):
         jobs = []
         for row in rows[:limit]:
             job = dict(row)
-            for key in ('task', 'log_id', 'last_seen_at'):
+            for key in ('task', 'log_id', 'last_seen_at', 'counted'):
                 del job[key]
             job['filaments'] = json.loads(job['filaments'])
             job['approx'], job['photo'] = bool(job['approx']), bool(job['photo'])
@@ -701,7 +749,7 @@ def register_print_history(app, db, data):
         return jsonify(jobs=jobs, more=len(rows) > limit, summary=summary)
 
     def tick_plate(c, job):
-        """The owner just said which model a print was; if its plate is waiting on the board, it is done."""
+        """The owner just said which model a print was; if its plate is waiting on the board, that is one copy done."""
         if not (job['model_id'] and job['plate_number'] and app.extensions['alerts'].settings()['auto_board']):
             return
         rows = c.execute(
@@ -710,8 +758,11 @@ def register_print_history(app, db, data):
             (job['model_id'], job['plate_number']),
         ).fetchall()
         if len(rows) == 1:
-            c.execute('UPDATE print_jobs SET plate_id=? WHERE id=?', (rows[0]['id'], job['id']))
-            move_plate(c, rows[0], 'Done', iso(time.time()))
+            plate = rows[0]
+            job['plate_id'] = plate['id']
+            c.execute('UPDATE print_jobs SET plate_id=? WHERE id=?', (plate['id'], job['id']))
+            alone = plate['stage'] in ('Failed', 'Printing') and plate['id'] not in running_prints(c)
+            count_print(c, plate, job, iso(time.time()), 'Ready' if alone else None)
 
     @app.patch('/api/print-jobs/<id>')
     def edit_print_job(id):
@@ -720,7 +771,8 @@ def register_print_history(app, db, data):
             raise ValueError('Send the changes as an object.')
         with db() as c:
             job = stored(c, id)
-            if 'state' in p and p['state'] != job['state']:
+            corrected = 'state' in p and p['state'] != job['state']
+            if corrected:
                 if job['state'] in OPEN_STATES:
                     raise ValueError('This print is still running. Forma records the result when it ends.')
                 if p['state'] not in END_STATES:
@@ -736,6 +788,8 @@ def register_print_history(app, db, data):
                 'UPDATE print_jobs SET state=?,model_id=?,notes=? WHERE id=?',
                 (job['state'], job['model_id'], job['notes'], id),
             )
+            if corrected and job['plate_id'] and app.extensions['alerts'].settings()['auto_board']:
+                recount(c, job, iso(time.time()))
             if 'model_id' in p and job['state'] == 'success' and not job['plate_id']:
                 tick_plate(c, job)
             sync_model_log(c, job, iso(time.time()))

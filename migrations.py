@@ -37,9 +37,16 @@ def _plate_numbers(c):
     add_columns(c, 'print_jobs', {'plate_number': 'INTEGER'})
 
 
+def _plate_copies(c):
+    # How many times a plate should be printed, how many are, and which recorded prints were counted.
+    add_columns(c, 'plates', {'copies': 'INTEGER NOT NULL DEFAULT 1', 'copies_done': 'INTEGER NOT NULL DEFAULT 0'})
+    add_columns(c, 'print_jobs', {'counted': 'INTEGER NOT NULL DEFAULT 0'})
+
+
 MIGRATIONS = [
     (1, 'Baseline schema', _baseline),
     (2, 'Plate numbers on project plates and recorded prints', _plate_numbers),
+    (3, 'Copies to print of each plate', _plate_copies),
 ]
 LATEST = MIGRATIONS[-1][0]
 

@@ -221,6 +221,7 @@ Protocol references: [Bambu Studio macOS handler](https://github.com/bambulab/Ba
 Open **Projects** in the sidebar, or press **Add to project** on a model page. If the file is a Bambu Studio or Orca 3MF with several plates, Forma lists them all; leave out the ones you do not need. Each plate then has its own tick box.
 
 - **Checklist** shows each project with a count such as *3 of 5 printed*, the print time left, and every plate in the order the slicer has them. Tick a plate when it is printed; untick it to print it again.
+- **Copies.** To print a plate more than once, set **Copies** when you add it, or click its name to change it later. The plate then shows a count such as *2 of 4*; every finished print adds one, and **+** and **−** correct it by hand. The plate is done when all copies are. Copies can print on several printers at once, as long as you have not picked a printer for the plate.
 - **Board** shows the same plates in columns from Backlog to Done, to plan what prints next.
 - **Cards for a whole file.** If a card stands for a file with several plates, use **Track each one** to replace it with one card per plate. Only plates that Forma saw being printed are ticked, so tick the older ones yourself.
 - Plate names come from the slicer. Print times are only there if the file was saved after slicing. If you add plates to the 3MF later, add the file to the project again: only the new ones are added.
@@ -250,7 +251,7 @@ Only Bambu Lab printers are supported in this phase. The connection type field l
 
 **Print history** in the sidebar (`/history`) lists every print Forma saw on a [connected printer](#live-printer-status-read-only): result, start and running time, filament, printer and a last camera picture, with totals and a success rate for the period you choose. It is recorded by the server from the same read-only status, so no page needs to be open. Click a print to correct its result, add notes or link it to a model; finished and failed prints of a linked model also appear in that model's own print history.
 
-- **Results.** *Finished*, *Failed* and *Cancelled* come from the printer. *Unknown* means the print ended while Forma was not running or could not reach the printer. The success rate counts only finished and failed prints. A printer reports "finished" even for a messy print, so correct those by hand.
+- **Results.** *Finished*, *Failed* and *Cancelled* come from the printer. *Unknown* means the print ended while Forma was not running or could not reach the printer. The success rate counts only finished and failed prints. A printer reports "finished" even for a messy print, so correct those by hand; a plate the print had ticked off is then counted as not printed.
 - **"About" times.** Forma marks a time as approximate when it did not see the start or the end.
 - **Filament** lists the AMS or external spools that fed the print. Weights are not recorded.
 - **Pictures** are saved in `/data/print-photos` for the latest 1,000 prints and are included in the full backup.
