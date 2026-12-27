@@ -1,6 +1,6 @@
 'use strict';
 // Filament: every spool, what is loaded in which printer, and what each print used, at /filament.
-let filament = { spools: [], printers: [], attention: [], settings: {}, recent: {} },
+let filament = { spools: [], printers: [], attention: [], notes: [], settings: {}, recent: {} },
   filamentLoad = 0,
   editingSpool = null, // the spool in the form, or null while adding
   usageJob = null,
@@ -16,6 +16,7 @@ function openFilament({ push = true } = {}) {
   closeHistory();
   document.body.classList.add('viewing-filament');
   $('#filament').hidden = false;
+  $('#labels').hidden = true;
   $('#filament-nav').classList.add('active');
   $$('.nav-item[data-view]').forEach((b) => b.classList.remove('active'));
   if (push && location.pathname !== '/filament') history.pushState({ filament: true }, '', '/filament');
@@ -27,12 +28,14 @@ function closeFilament() {
   if (!filamentOpen()) return;
   filamentLoad++;
   document.body.classList.remove('viewing-filament');
-  $('#filament').hidden = true;
+  $('#filament').hidden = $('#labels').hidden = true;
   $('#filament-nav').classList.remove('active');
   libraryTitle();
 }
 function filamentRoute() {
   if (/^\/filament\/?$/.test(location.pathname)) openFilament({ push: false });
+  else if (location.pathname === '/filament/labels') openLabels();
+  else if (/^\/s\/[0-9a-f]{8}$/.test(location.pathname)) openScanned(location.pathname.slice(3));
   else closeFilament();
 }
 $('#filament-nav').onclick = () => openFilament();
@@ -42,7 +45,7 @@ document.addEventListener(
   (e) => {
     if (!filamentOpen() || !e.target.closest('[data-view], [data-collection], [data-saved-view]')) return;
     closeFilament();
-    if (location.pathname.startsWith('/filament')) history.pushState({}, '', '/');
+    if (/^\/(filament|s\/)/.test(location.pathname)) history.pushState({}, '', '/');
   },
   true
 );
@@ -86,6 +89,8 @@ function spoolBar(s) {
   const percent = Math.round((100 * s.left_grams) / s.net_grams);
   return `<div class="spool-bar${s.low ? ' is-low' : ''}"><span data-progress="${percent}"></span></div>`;
 }
+const anotherButton = (s) =>
+  `<button class="spool-another" data-another="${escapeHTML(s.id)}" title="Add another one" aria-label="${escapeHTML('Add another ' + s.label)}">+1</button>`;
 function spoolCard(s) {
   const id = escapeHTML(s.id),
     details = [
@@ -93,7 +98,7 @@ function spoolCard(s) {
       s.price != null && showMoney(s.price, filament.settings.currency),
     ];
   return (
-    `<article class="spool-card${s.finished_at ? ' is-finished' : ''}"><div class="spool-title">${spoolDot(s.color)}<button data-spool="${id}">${escapeHTML(s.label)}</button>${s.low ? '<span class="spool-low">Low</span>' : ''}</div>` +
+    `<article class="spool-card${s.finished_at ? ' is-finished' : ''}"><div class="spool-title">${spoolDot(s.color)}<button data-spool="${id}">${escapeHTML(s.label)}</button>${s.low ? '<span class="spool-low">Low</span>' : ''}${anotherButton(s)}</div>` +
     `${spoolBar(s)}<p class="spool-left"><strong>${showGrams(s.left_grams)}</strong> of ${showGrams(s.net_grams)}</p>` +
     `<p class="job-meta">${escapeHTML(details.filter(Boolean).join(' · '))}</p></article>`
   );
@@ -119,7 +124,7 @@ function groupCard(spools) {
         `<li><button data-spool="${escapeHTML(s.id)}">${showGrams(s.left_grams)}</button><small>${escapeHTML(s.finished_at ? 'Used up' : whereIs(s))}</small>${s.low ? '<span class="spool-low">Low</span>' : ''}</li>`
     );
   return (
-    `<article class="spool-card${first.finished_at ? ' is-finished' : ''}${isOpen ? ' is-open' : ''}"><div class="spool-title">${spoolDot(first.color)}<button data-group="${escapeHTML(key)}" aria-expanded="${isOpen}">${escapeHTML(first.label)}</button><span class="spool-count">×${spools.length}</span></div>` +
+    `<article class="spool-card${first.finished_at ? ' is-finished' : ''}${isOpen ? ' is-open' : ''}"><div class="spool-title">${spoolDot(first.color)}<button data-group="${escapeHTML(key)}" aria-expanded="${isOpen}">${escapeHTML(first.label)}</button><span class="spool-count">×${spools.length}</span>${anotherButton(first)}</div>` +
     `${spoolBar(total)}<p class="spool-left"><strong>${showGrams(left)}</strong> in ${spools.length} spools</p>` +
     `<p class="job-meta">${loaded ? `${loaded} in a printer` : first.finished_at ? 'Used up' : 'On the shelf'}</p>` +
     `${isOpen ? `<ul class="spool-group">${rows.join('')}</ul>` : ''}</article>`
@@ -141,21 +146,82 @@ function colorGap(a, b) {
     gap = Math.hypot(...x.map((v, i) => v - y[i]));
   return Number.isNaN(gap) ? 999 : gap;
 }
-function slotRow(printer, slot) {
-  const spools = plainSpools(),
-    loaded = spools.find((s) => s.printer_id === printer.id && s.slot === slot.slot),
-    same = (s) => s.material.toLowerCase().startsWith(slot.material.toLowerCase()),
-    gap = (s) => (slot.empty ? 0 : colorGap(s.color, slot.color));
-  // Spools of the reported material come first, nearest color on top.
-  const choices = spoolChoices(
-    [...spools].sort((a, b) => same(b) - same(a) || gap(a) - gap(b) || a.label.localeCompare(b.label)),
+// The likeliest spools for what a printer reports: its material, then its color, opened rolls before full ones.
+function likely(slot, spools = plainSpools()) {
+  const named = (slot.name || '').toLowerCase().split(/\s+/).filter(Boolean),
+    score = (s) => {
+      const gap = slot.color ? colorGap(s.color, slot.color) : 0,
+        label = s.label.toLowerCase();
+      return (
+        (s.material.toLowerCase().startsWith((slot.material || '').toLowerCase()) ? 0 : 10000) +
+        (gap < 90 ? 0 : 1000) +
+        (s.left_grams < s.net_grams ? 0 : 60) +
+        (named.length && named.every((word) => label.includes(word)) ? 0 : 200) +
+        gap
+      );
+    };
+  return spools
+    .map((s) => [score(s), s])
+    .sort(([a, x], [b, y]) => a - b || x.label.localeCompare(y.label))
+    .map(([points, s]) => ({ spool: s, near: points < 1000 }));
+}
+const choiceText = ({ spool: s, count }) =>
+  `${s.label} · ${showGrams(s.left_grams)}${count > 1 ? ` · ${count} of these` : ''}`;
+function slotOptions(slot, loaded) {
+  return spoolChoices(
+    likely(slot).map((x) => x.spool),
     loaded?.id
-  );
+  )
+    .map((choice) => {
+      const s = choice.spool;
+      return `<option value="${escapeHTML(s.id)}"${s === loaded ? ' selected' : ''}>${escapeHTML(choiceText(choice))}${s.printer_id && s !== loaded ? ' · in ' + escapeHTML(whereIs(s)) : ''}</option>`;
+    })
+    .join('');
+}
+const spoolAt = (printerId, slot) => plainSpools().find((s) => s.printer_id === printerId && s.slot === slot);
+function slotRow(printer, slot) {
+  const loaded = spoolAt(printer.id, slot.slot);
   const reported = slot.empty
     ? 'Empty'
     : [slot.name || slot.material, slot.remaining != null && slot.remaining + '% left'].filter(Boolean).join(' · ');
-  const select = `<select data-slot="${escapeHTML(slot.slot)}" data-slot-printer="${escapeHTML(printer.id)}" aria-label="${escapeHTML('Spool in ' + printer.name + ', ' + slot.label)}"><option value="">${loaded ? 'No spool' : 'Which spool?'}</option><option value="new">Add as a new spool…</option>${choices.map(({ spool: s, count }) => `<option value="${escapeHTML(s.id)}"${s === loaded ? ' selected' : ''}>${escapeHTML(s.label)} · ${showGrams(s.left_grams)}${count > 1 ? ` · ${count} of these` : ''}${s.printer_id && s !== loaded ? ' · in ' + escapeHTML(whereIs(s)) : ''}</option>`).join('')}</select>`;
+  const select = `<select data-slot="${escapeHTML(slot.slot)}" data-slot-printer="${escapeHTML(printer.id)}" aria-label="${escapeHTML('Spool in ' + printer.name + ', ' + slot.label)}"><option value="">${loaded ? 'No spool' : 'Which spool?'}</option><option value="new">Add as a new spool…</option>${slotOptions(slot, loaded)}</select>`;
   return `<li class="slot-row">${spoolDot(slot.empty ? '' : slot.color)}<div class="slot-text"><strong>${escapeHTML(slot.label)}</strong><small>${escapeHTML(reported)}</small></div>${select}</li>`;
+}
+// A slot Forma asks about, or something it worked out by itself.
+function noteRow(note) {
+  const place = `${note.printer_name} · ${note.label}`,
+    spool = filament.spools.find((s) => s.id === note.spool_id),
+    where = `data-note-printer="${escapeHTML(note.printer_id)}" data-note-slot="${escapeHTML(note.slot)}"`,
+    button = (attributes, words, look = 'secondary') =>
+      `<button class="button ${look}" ${attributes}>${escapeHTML(words)}</button>`,
+    asking = note.kind === 'which' || note.kind === 'same';
+  let title, detail, actions;
+  if (asking) {
+    const same = note.kind === 'same' && spool,
+      others = plainSpools().filter((s) => !s.printer_id && s !== same),
+      near = likely(note, others)
+        .filter((x) => x.near)
+        .map((x) => x.spool);
+    title = same ? `Same spool as before in ${place}?` : `Which spool is in ${place}?`;
+    detail = same
+      ? `It was ${choiceText({ spool: same })}.`
+      : `The printer reports ${note.name || note.material || 'a new roll'}.`;
+    actions =
+      (same ? button('data-note="ok"', 'Yes, the same', 'primary') : '') +
+      spoolChoices(near)
+        .slice(0, same ? 2 : 3)
+        .map((choice) => button(`data-note-spool="${escapeHTML(choice.spool.id)}"`, choiceText(choice)))
+        .join('') +
+      `<select data-note-other aria-label="${escapeHTML('Another spool in ' + place)}"><option value="">Another spool…</option><option value="new">Add as a new spool…</option>${slotOptions(note)}</select>` +
+      (same ? '' : button('data-note="ok"', 'Not now'));
+  } else {
+    title = `${spool?.label || 'A spool'} is in ${place}`;
+    detail =
+      (note.kind === 'added' ? 'New to Forma, so it was added to your spools.' : 'Recognized by its Bambu Lab tag.') +
+      (note.measured == null ? '' : ` Set to ${showGrams(note.measured)}, as the printer measures it.`);
+    actions = button('data-note="ok"', 'OK') + button('data-note="undo"', 'Undo');
+  }
+  return `<li class="note-row" ${where}>${spoolDot(note.color)}<div class="slot-text"><strong>${escapeHTML(title)}</strong><small>${escapeHTML(detail)}</small></div><div class="note-actions">${actions}</div></li>`;
 }
 function attentionRow(job) {
   const known = job.usage.reduce((sum, u) => sum + u.grams, 0),
@@ -178,6 +244,9 @@ function renderFilament() {
     .map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHTML(String(v))}</dd></div>`)
     .join('');
   $('#filament-summary').hidden = !filament.spools.length;
+  $('#filament-notes').hidden = !filament.notes.length;
+  $('#filament-notes-list').innerHTML = filament.notes.map(noteRow).join('');
+  $('#label-loaded').hidden = !spools.some((s) => s.printer_id && !s.tagged);
   $('#filament-attention').hidden = !filament.attention.length;
   $('#filament-attention-list').innerHTML = filament.attention.map(attentionRow).join('');
   $('#filament-loaded').hidden = !filament.printers.length;
@@ -204,21 +273,35 @@ function renderFilament() {
 function renderShelf() {
   const words = $('#spool-search').value.toLowerCase().split(/\s+/).filter(Boolean),
     material = $('#spool-material').value,
-    show = $('#spool-show').value;
+    show = $('#spool-show').value,
+    matches = (s) =>
+      (!material || s.material === material) &&
+      words.every((w) => `${s.label} ${s.material} ${s.notes}`.toLowerCase().includes(w));
   const shown = filament.spools
     .filter((s) => (show === 'finished' ? s.finished_at : !s.finished_at) && (show !== 'low' || s.low))
-    .filter((s) => !material || s.material === material)
-    .filter((s) => words.every((w) => `${s.label} ${s.material} ${s.notes}`.toLowerCase().includes(w)))
+    .filter(matches)
     .sort((a, b) => a.label.localeCompare(b.label) || a.left_grams - b.left_grams);
   $('#spool-grid').innerHTML = groupSpools(shown).map(groupCard).join('');
   $('#spool-shelf').hidden = !filament.spools.length;
   $('#filament-empty').hidden = Boolean(filament.spools.length);
   $('#spool-none').hidden = Boolean(shown.length);
+  // A filament that ran out is easily bought again, so say when only used-up spools match.
+  const usedUp = !shown.length && !show && filament.spools.filter((s) => s.finished_at && matches(s)).length;
+  $('#spool-none').textContent =
+    'No spools match.' + (usedUp ? ` ${usedUp} used up ${usedUp === 1 ? 'does' : 'do'}.` : '');
+  if (usedUp)
+    $('#spool-none').insertAdjacentHTML('beforeend', ' <button class="text-button" id="show-used">Show</button>');
   paintLive($('#spool-grid'));
 }
+$('#spool-none').onclick = (e) => {
+  if (e.target.id !== 'show-used') return;
+  $('#spool-show').value = 'finished';
+  renderShelf();
+};
 $('#spool-search').oninput = $('#spool-material').onchange = $('#spool-show').onchange = renderShelf;
 $('#spool-grid').addEventListener('click', (e) => {
   const button = e.target.closest('[data-spool]'),
+    another = e.target.closest('[data-another]'),
     group = e.target.closest('[data-group]')?.dataset.group;
   if (group) {
     if (!openGroups.delete(group)) openGroups.add(group);
@@ -228,7 +311,25 @@ $('#spool-grid').addEventListener('click', (e) => {
       ?.focus();
   }
   if (button) openSpool(filament.spools.find((s) => s.id === button.dataset.spool));
+  if (another) addAnother(filament.spools.find((s) => s.id === another.dataset.another));
 });
+async function addAnother(spool) {
+  try {
+    const { id } = await api(`/api/spools/${spool.id}/another`, { method: 'POST' });
+    await loadFilament();
+    const count = plainSpools().filter((s) => groupKey(s) === groupKey(spool)).length;
+    notify(`${spool.label} added. You have ${count} now.`, async () => {
+      try {
+        await api('/api/spools/' + id, { method: 'DELETE' });
+      } catch (error) {
+        notify(error.message);
+      }
+      await loadFilament();
+    });
+  } catch (error) {
+    notify(error.message);
+  }
+}
 $('#filament-printers').addEventListener('change', async (e) => {
   const select = e.target.closest('[data-slot]');
   if (!select) return;
@@ -247,6 +348,40 @@ $('#filament-printers').addEventListener('change', async (e) => {
     notify(error.message);
   }
   await loadFilament();
+});
+async function putInSlot(id, printerId, slot, more = {}) {
+  await api('/api/spools/' + id, {
+    method: 'PATCH',
+    body: JSON.stringify({ ...more, printer_id: printerId, slot }),
+  });
+}
+const noteOf = (el) => {
+  const { notePrinter, noteSlot } = el.closest('.note-row').dataset;
+  return filament.notes.find((n) => n.printer_id === notePrinter && n.slot === noteSlot);
+};
+async function answerNote(note, action, spoolId) {
+  try {
+    if (spoolId) await putInSlot(spoolId, note.printer_id, note.slot);
+    else {
+      const body = { action, printer_id: note.printer_id, slot: note.slot };
+      await api('/api/filament/notes', { method: 'POST', body: JSON.stringify(body) });
+    }
+  } catch (error) {
+    notify(error.message);
+  }
+  await loadFilament();
+}
+$('#filament-notes-list').addEventListener('click', (e) => {
+  const button = e.target.closest('button');
+  if (button) answerNote(noteOf(button), button.dataset.note, button.dataset.noteSpool);
+});
+$('#filament-notes-list').addEventListener('change', (e) => {
+  const select = e.target.closest('[data-note-other]');
+  if (!select?.value) return;
+  const note = noteOf(select);
+  if (select.value !== 'new') return answerNote(note, '', select.value);
+  select.value = '';
+  openSpool(null, { printer: { id: note.printer_id }, slot: note });
 });
 $('#filament-attention-list').addEventListener('click', async (e) => {
   const fill = e.target.closest('[data-usage]'),
@@ -314,7 +449,8 @@ function openSpool(spool, { printer, slot, like } = {}) {
     .join('');
   fillPlaces(spool ? spool.printer_id : printer?.id, spool ? spool.slot : slot?.slot);
   $('#spool-copies-row').hidden = Boolean(spool);
-  for (const id of ['#delete-spool', '#finish-spool', '#copy-spool', '#spool-usage']) $(id).hidden = !spool;
+  for (const id of ['#delete-spool', '#finish-spool', '#copy-spool', '#label-spool', '#spool-usage'])
+    $(id).hidden = !spool;
   $('#finish-spool').textContent = spool?.finished_at ? 'Use again' : 'Mark as used up';
   $('#spool-usage-list').innerHTML = '';
   $('#spool-form-message').textContent = '';
@@ -386,6 +522,10 @@ $('#delete-spool').onclick = () => {
   if (confirm('Remove this spool? Your print history keeps what it used. This can’t be undone.')) changeSpool('DELETE');
 };
 $('#copy-spool').onclick = () => openSpool(null, { like: editingSpool });
+$('#label-spool').onclick = () => {
+  $('#spool-dialog').close();
+  openLabels([editingSpool.id]);
+};
 $('#add-spool').onclick = $('#filament-first').onclick = () => openSpool(null);
 
 // ---------- What one print used ----------
@@ -509,6 +649,120 @@ $('#spool-import-form').onsubmit = async (e) => {
   }
 };
 
+// ---------- QR labels ----------
+let labelled = []; // ids of the spools to print labels for
+async function openLabels(ids) {
+  if (ids) history.pushState({ labels: true }, '', '/filament/labels?spools=' + ids.join(','));
+  labelled = (new URLSearchParams(location.search).get('spools') || '').split(',').filter(Boolean);
+  await openFilament({ push: false });
+  if (location.pathname !== '/filament/labels') return;
+  $('#filament').hidden = true;
+  $('#labels').hidden = false;
+  document.title = 'Labels · Forma';
+  $('#labels-address').value = filament.settings.address || location.origin;
+  renderLabels();
+}
+function renderLabels() {
+  const address = $('#labels-address').value.trim().replace(/\/+$/, ''),
+    size = $('#labels-size').value,
+    // A label only helps on this network when the phone can reach the address.
+    local = /^https?:\/\/(localhost|127\.|\[::1\])/i.test(address);
+  $('#labels-warning').textContent = local
+    ? 'Your phone can’t open this address. Use your server’s, such as http://192.168.1.20:8080.'
+    : '';
+  $('#labels-sheet').className = 'labels-sheet is-' + size;
+  $('#labels-sheet').innerHTML =
+    labelled
+      .map((id) => filament.spools.find((s) => s.id === id))
+      .filter(Boolean)
+      .map(
+        (s) =>
+          `<div class="spool-label"><img src="/api/spools/${encodeURIComponent(s.id)}/qr.svg?address=${encodeURIComponent(address)}" alt="QR code"><div><strong>${escapeHTML(s.label)}</strong><small>${escapeHTML(s.id.slice(0, 4).toUpperCase())}</small></div></div>`
+      )
+      .join('') || '<p class="hint">These spools are no longer in Forma.</p>';
+}
+$('#labels-address').onchange = $('#labels-size').onchange = renderLabels;
+$('#labels-back').onclick = () => openFilament();
+$('#label-loaded').onclick = () =>
+  openLabels(
+    plainSpools()
+      .filter((s) => s.printer_id && !s.tagged)
+      .map((s) => s.id)
+  );
+$('#labels-print').onclick = async () => {
+  try {
+    const body = JSON.stringify({ address: $('#labels-address').value });
+    await api('/api/filament/settings', { method: 'PATCH', body });
+    window.print();
+  } catch (error) {
+    $('#labels-warning').textContent = error.message;
+  }
+};
+
+// ---------- A scanned label ----------
+let scanned = null;
+async function openScanned(code) {
+  await openFilament({ push: false });
+  history.replaceState({ filament: true }, '', '/filament');
+  scanned = filament.spools.find((s) => s.id.startsWith(code));
+  if (!scanned) return notify('The spool on this label is no longer in Forma.');
+  const s = scanned;
+  $('#scan-spool-heading').textContent = s.label;
+  $('#scan-spool-facts').innerHTML =
+    `${spoolBar(s)}<p class="spool-left"><strong>${showGrams(s.left_grams)}</strong> of ${showGrams(s.net_grams)} · ${escapeHTML(s.finished_at ? 'Used up' : whereIs(s))}</p>`;
+  const choice = (p, slot, words) => {
+    const loaded = spoolAt(p.id, slot.slot),
+      now = loaded ? loaded.label : slot.empty ? 'Empty' : slot.name || slot.material;
+    return `<button type="button" class="scan-slot" data-scan-printer="${escapeHTML(p.id)}" data-scan-slot="${escapeHTML(slot.slot)}"${loaded === s ? ' aria-current="true"' : ''}>${spoolDot(slot.empty ? '' : slot.color)}<span><strong>${escapeHTML(words)}</strong><small>${escapeHTML(loaded === s ? 'It is here now' : now)}</small></span></button>`;
+  };
+  // Where a roll was just put in is the likeliest place, so those slots come first.
+  const waiting = filament.printers.flatMap((p) =>
+    p.slots
+      .filter((x) =>
+        filament.notes.some((n) => ['which', 'same'].includes(n.kind) && n.printer_id === p.id && n.slot === x.slot)
+      )
+      .map((x) => choice(p, x, `${p.name} · ${x.label}`))
+  );
+  $('#scan-spool-slots').innerHTML =
+    (waiting.length ? `<h3>Just changed</h3><div class="scan-slots">${waiting.join('')}</div>` : '') +
+    filament.printers
+      .map(
+        (p) =>
+          `<h3>${escapeHTML(p.name)}</h3><div class="scan-slots">${p.slots.map((x) => choice(p, x, x.label)).join('')}</div>`
+      )
+      .join('');
+  $('#scan-spool-ask').hidden = !filament.printers.length;
+  $('#scan-spool-shelf').hidden = !s.printer_id;
+  $('#scan-spool-finish').hidden = Boolean(s.finished_at);
+  paintLive($('#scan-spool-dialog'));
+  $('#scan-spool-dialog').showModal();
+}
+async function scannedTo(body, words) {
+  try {
+    await api('/api/spools/' + scanned.id, { method: 'PATCH', body: JSON.stringify(body) });
+    $('#scan-spool-dialog').close();
+    notify(words);
+  } catch (error) {
+    notify(error.message);
+  }
+  await loadFilament();
+}
+$('#scan-spool-slots').addEventListener('click', (e) => {
+  const button = e.target.closest('[data-scan-slot]');
+  if (!button) return;
+  const printer = filament.printers.find((p) => p.id === button.dataset.scanPrinter),
+    slot = printer.slots.find((s) => s.slot === button.dataset.scanSlot),
+    body = { printer_id: printer.id, slot: slot.slot, ...(scanned.finished_at ? { finished: false } : {}) };
+  scannedTo(body, `${scanned.label} is in ${printer.name} · ${slot.label}`);
+});
+$('#scan-spool-shelf').onclick = () =>
+  scannedTo({ printer_id: null, slot: '' }, `${scanned.label} is back on the shelf`);
+$('#scan-spool-finish').onclick = () => scannedTo({ finished: true }, `${scanned.label} is used up`);
+$('#scan-spool-details').onclick = () => {
+  $('#scan-spool-dialog').close();
+  openSpool(scanned);
+};
+
 // ---------- Settings ----------
 $('#filament-settings').onclick = () => {
   const f = $('#filament-settings-form').elements;
@@ -531,4 +785,4 @@ $('#filament-settings-form').onsubmit = async (e) => {
   }
 };
 
-if (location.pathname.startsWith('/filament')) filamentRoute();
+if (/^\/(filament|s\/)/.test(location.pathname)) filamentRoute();

@@ -361,7 +361,8 @@ class PrintRecorder:
     def record(self, printer, obs, now):
         events = []  # (event, job, message) collected here and sent after the transaction
         with self.db() as c:
-            self.filament.watch(c, printer['id'], obs['slots'], iso(now))
+            asked = self.filament.slots.watch(c, printer['id'], obs['slots'], iso(now))
+            address = self.filament.settings(c)['address']
             job = self.open_job(c, printer['id'])
             paused_before = bool(job and job['state'] == 'paused')
             if obs['state'] in ACTIVE_STATES and not is_calibration(obs):
@@ -375,6 +376,9 @@ class PrintRecorder:
                     job = self.begin(c, printer, obs, now)
             elif job and obs['state'] not in ACTIVE_STATES:
                 self.ending(c, job, obs, now, events)
+        if asked:
+            reported = [' · '.join(filter(None, (s['label'], s['name'] or s['material']))) for s in asked]
+            events.append(('spool', None, '\n'.join(reported), address and address + '/filament'))
         self.printer_events(printer, job, obs, now, paused_before, events)
         for event, item, message, url in events:
             self.announce(event, item, printer, message, url, now)
@@ -668,6 +672,11 @@ class PrintRecorder:
     def announce(self, event, job, printer, message, url, now):
         if event == 'low':
             alert = {'event': event, 'title': job['label'] + ' is running low', 'message': message, 'url': url}
+            self.alerts.run(lambda: self.alerts.deliver(alert) if self.alerts.wants(event) else None)
+            return
+        if event == 'spool':
+            title = f'Which spool is in {printer["name"]}?'
+            alert = {'event': event, 'title': title, 'message': message, 'url': url}
             self.alerts.run(lambda: self.alerts.deliver(alert) if self.alerts.wants(event) else None)
             return
         late = bool(job and job['ended_at'] and now - epoch(job['ended_at']) > OLD_NEWS)

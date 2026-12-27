@@ -60,6 +60,7 @@ async function open(address, data) {
   w.matchMedia = () => ({ matches: false, addEventListener() {} });
   w.scrollTo = () => {};
   w.confirm = () => true;
+  w.print = () => (w.printed = (w.printed || 0) + 1);
   w.HTMLDialogElement.prototype.showModal = function () {
     this.open = true;
   };
@@ -80,6 +81,7 @@ async function open(address, data) {
         added: body.save ? (body.used_up ? 3 : 2) : 0,
       });
     }
+    if (/another$/.test(url)) return response({ id: 'fresh' }, 201);
     if (method !== 'GET') {
       if (body?.material === 'bad') return response({ error: 'Enter the material.' }, 400);
       return response({ ok: true });
@@ -136,6 +138,7 @@ async function open(address, data) {
   };
 }
 const base = {
+  notes: [],
   settings: { low_grams: 150, currency: 'USD', currencies: ['USD', 'EUR'] },
   recent: { days: 30, grams: 480, cost: 9.6 },
 };
@@ -171,8 +174,8 @@ const base = {
     /Spools2Filament left730 gRunning low1Used, 30 days480 gCost, 30 days\$9\.60/
   );
   assert.equal($$('.spool-card').length, 2);
-  assert.match($('#spool-grid').textContent, /Bambu <Lab> PLA one640 g of 1 kgP1S · AMS A · Slot 2/);
-  assert.match($('#spool-grid').textContent, /PLA twoLow90 g of 1 kgOn the shelf · \$25\.00/);
+  assert.match($('#spool-grid').textContent, /Bambu <Lab> PLA one\+1640 g of 1 kgP1S · AMS A · Slot 2/);
+  assert.match($('#spool-grid').textContent, /PLA twoLow\+190 g of 1 kgOn the shelf · \$25\.00/);
   assert.equal($('#filament b, #filament lab, #filament hf'), null);
   await page.change($('#spool-show'), 'finished');
   assert.match($('#spool-grid').textContent, /PLA gone.*Used up/);
@@ -292,7 +295,7 @@ const base = {
     attention: [job],
   });
   assert.equal(many.$$('.spool-card').length, 4);
-  assert.match(many.$('#spool-grid').textContent, /PLA Black×32\.3 kg in 3 spools1 in a printer/);
+  assert.match(many.$('#spool-grid').textContent, /PLA Black×3\+12\.3 kg in 3 spools1 in a printer/);
   assert.equal(many.$('.spool-group'), null);
   many.$('[data-group]').click();
   assert.equal(many.$('[data-group]').getAttribute('aria-expanded'), 'true');
@@ -348,6 +351,132 @@ const base = {
   assert.match(many.$('#toast').textContent, /3 spools added/);
   assert.deepEqual(many.errors, []);
   many.w.close();
+
+  // ---------- New rolls ----------
+  const note = (key, kind, more) => ({
+    printer_id: 'p1',
+    printer_name: 'P1S <b>',
+    slot: key,
+    kind,
+    spool_id: null,
+    label: 'Slot ' + key,
+    material: 'PLA',
+    name: 'PLA',
+    color: '#000000',
+    created_at: job.ended_at,
+    ...more,
+  });
+  const rolls = await open('/filament', {
+    ...base,
+    spools: [
+      like('k1'),
+      like('k2'),
+      like('k3', { left_grams: 300 }),
+      spool('w', { label: 'A PLA White', color: '#FFFFFF' }),
+      spool('m', { label: 'Matte', printer_id: 'p1', slot: '0:3', tagged: true }),
+      spool('u', { label: 'A PLA Teal', color: '#00AAAA', finished_at: job.ended_at, left_grams: 0 }),
+    ],
+    printers: [{ id: 'p1', name: 'P1S', slots: [slot('0:0', 'Slot 1'), slot('0:3', 'Slot 4')] }],
+    attention: [],
+    notes: [
+      note('0:0', 'which'),
+      note('0:1', 'same', { spool_id: 'k3' }),
+      note('0:3', 'matched', { spool_id: 'm', measured: 400 }),
+    ],
+  });
+  const [which, same, matched] = rolls.$$('.note-row');
+  assert.match(which.textContent, /Which spool is in P1S <b> · Slot 0:0\?The printer reports PLA\./);
+  assert.deepEqual(
+    [...which.querySelectorAll('[data-note-spool]')].map((b) => b.textContent),
+    // An opened roll before a full one, and nothing of another color.
+    ['Bambu <Lab> PLA Black · 300 g', 'Bambu <Lab> PLA Black · 1 kg · 2 of these']
+  );
+  which.querySelector('[data-note-spool]').click();
+  await settle();
+  assert.deepEqual(rolls.last('PATCH', /spools\/k3$/).body, { printer_id: 'p1', slot: '0:0' });
+  assert.match(same.textContent, /Same spool as before in .*\?It was Bambu <Lab> PLA Black · 300 g\.Yes, the same/);
+  assert.equal(same.querySelectorAll('[data-note-spool]').length, 1);
+  rolls.$$('.note-row')[1].querySelector('[data-note="ok"]').click();
+  await settle();
+  assert.deepEqual(rolls.last('POST', /notes$/).body, { action: 'ok', printer_id: 'p1', slot: '0:1' });
+  assert.match(matched.textContent, /Matte is in .*Recognized by its Bambu Lab tag\. Set to 400 g/);
+  rolls.$$('.note-row')[2].querySelector('[data-note="undo"]').click();
+  await settle();
+  assert.equal(rolls.last('POST', /notes$/).body.action, 'undo');
+  await rolls.change(rolls.$('[data-note-other]'), 'w');
+  assert.deepEqual(rolls.last('PATCH', /spools\/w$/).body, { printer_id: 'p1', slot: '0:0' });
+  await rolls.change(rolls.$('[data-note-other]'), 'new');
+  assert.equal(rolls.$('#spool-dialog').open, true);
+  assert.equal(rolls.$('#spool-form').elements.place.value, 'p1|0:0');
+  rolls.$('#spool-dialog').close();
+
+  // ---------- One more of the same ----------
+  rolls
+    .$$('[data-another]')
+    .find((b) => /PLA Black/.test(b.getAttribute('aria-label')))
+    .click();
+  await settle();
+  assert.ok(rolls.last('POST', /k\d\/another$/));
+  assert.match(rolls.$('#toast').textContent, /PLA Black added\. You have 3 now\.Undo/);
+  rolls.$('#toast button').click();
+  await settle();
+  assert.ok(rolls.last('DELETE', /spools\/fresh$/));
+  rolls.$('#spool-search').value = 'teal';
+  rolls.$('#spool-search').dispatchEvent(new rolls.w.Event('input'));
+  assert.match(rolls.$('#spool-none').textContent, /No spools match\. 1 used up does\. Show/);
+  rolls.$('#show-used').click();
+  assert.equal(rolls.$$('.spool-card').length, 1);
+
+  // ---------- Labels ----------
+  assert.equal(rolls.$('#label-loaded').hidden, true); // The one that is loaded has a tag.
+  rolls.$('[data-spool="u"]').click();
+  await settle();
+  rolls.$('#label-spool').click();
+  await settle();
+  assert.equal(rolls.w.location.pathname + rolls.w.location.search, '/filament/labels?spools=u');
+  assert.deepEqual([rolls.$('#labels').hidden, rolls.$('#filament').hidden], [false, true]);
+  assert.equal(rolls.$('.spool-label img').getAttribute('src'), '/api/spools/u/qr.svg?address=http%3A%2F%2Fforma.test');
+  await rolls.change(rolls.$('#labels-address'), 'http://localhost:8080/');
+  assert.match(rolls.$('#labels-warning').textContent, /can’t open this address/);
+  rolls.$('#labels-print').click();
+  await settle();
+  assert.equal(rolls.w.printed, 1);
+  assert.deepEqual(rolls.last('PATCH', /settings$/).body, { address: 'http://localhost:8080/' });
+  rolls.$('#labels-back').click();
+  await settle();
+  assert.deepEqual([rolls.$('#labels').hidden, rolls.$('#filament').hidden], [true, false]);
+  assert.deepEqual(rolls.errors, []);
+  rolls.w.close();
+
+  // ---------- Scanning ----------
+  const shelf = {
+    ...base,
+    spools: [spool('abcdef12-3', { label: 'SUNLU <Red>', finished_at: job.ended_at }), spool('two')],
+    printers: [
+      { id: 'p1', name: 'P1S', slots: [slot('0:0', 'Slot 1'), slot('0:2', 'Slot 3', { empty: true, color: '' })] },
+    ],
+    attention: [],
+    notes: [note('0:0', 'which')],
+  };
+  const scan = await open('/s/abcdef12', shelf);
+  assert.equal(scan.w.location.pathname, '/filament');
+  assert.equal(scan.$('#scan-spool-dialog').open, true);
+  assert.equal(scan.$('#scan-spool-heading').textContent, 'SUNLU <Red>');
+  assert.match(
+    scan.$('#scan-spool-slots').textContent,
+    /^Just changedP1S · Slot 1PLA MatteP1SSlot 1PLA MatteSlot 3Empty$/
+  );
+  scan.$$('[data-scan-slot]')[2].click();
+  await settle();
+  assert.deepEqual(scan.last('PATCH', /abcdef12-3$/).body, { printer_id: 'p1', slot: '0:2', finished: false });
+  assert.equal(scan.$('#scan-spool-dialog').open, false);
+  assert.match(scan.$('#toast').textContent, /SUNLU <Red> is in P1S · Slot 3/);
+  assert.deepEqual(scan.errors, []);
+  scan.w.close();
+  const lost = await open('/s/00000000', shelf);
+  assert.equal(lost.$('#scan-spool-dialog').open, false);
+  assert.match(lost.$('#toast').textContent, /no longer in Forma/);
+  lost.w.close();
   console.log('Filament client tests passed');
 })().catch((error) => {
   console.error(error);

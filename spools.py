@@ -5,25 +5,27 @@ When neither is known, or it is unclear which spool a print used, nothing is sub
 and the print is listed for the owner to fill in. Nothing here sends anything to a printer.
 """
 
+import io
 import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import segno
 from flask import abort, jsonify, request, send_from_directory
 
 from catalog_tools import text
 from spool_import import read_export
+from spool_slots import SAME_COLOR, SlotKeeper, distance
 
 SLOT = re.compile(r'^(external|\d{1,3}):\d{1,3}$')
 COLOR = re.compile(r'^#[0-9A-Fa-f]{6}$')
 CURRENCIES = ('USD', 'EUR', 'GBP', 'CAD', 'AUD', 'NZD', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'JPY')
-DEFAULTS = {'low_grams': 150, 'currency': 'USD'}
+ADDRESS = re.compile(r'^https?://[A-Za-z0-9.\-\[\]:]{1,200}$')
+DEFAULTS = {'low_grams': 150, 'currency': 'USD', 'address': ''}
 MAX_GRAMS = 20_000
 MAX_COPIES = 50
 MAX_ROWS = 32
-STEADY = 3  # looks in a row before a changed slot is believed: a printer re-reads a spool in steps
-SAME_COLOR = 90  # how far apart (0 to 441) two colours may be and still be one filament
 ATTENTION_DAYS = 30
 LEFT = '(s.start_grams-COALESCE((SELECT sum(u.grams) FROM filament_usage u WHERE u.spool_id=s.id),0))'
 
@@ -60,14 +62,6 @@ def loaded_slots(status, tags=None):
                 'net_grams': grams,
             }
     return slots
-
-
-def distance(a, b):
-    """How different two #RRGGBB colours are, from 0 to 441. An unknown colour is neither near nor far."""
-    if not (COLOR.match(a or '') and COLOR.match(b or '')):
-        return SAME_COLOR
-    parts = ((int(a[n : n + 2], 16) - int(b[n : n + 2], 16)) ** 2 for n in (1, 3, 5))
-    return sum(parts) ** 0.5
 
 
 def pair_up(needs, fed):
@@ -169,6 +163,14 @@ def number(value, message, low=0, high=MAX_GRAMS):
     return round(float(value), 2)
 
 
+def web_address(value):
+    """Where a phone opens Forma, such as http://192.168.1.20:8080, or '' when not set."""
+    value = text(value).rstrip('/')
+    if value and not ADDRESS.match(value):
+        raise ValueError('Enter the address you use to open Forma, such as http://192.168.1.20:8080.')
+    return value
+
+
 def spool_fields(p, new=False):
     """The columns to store, from what the page sent."""
     fields = {}
@@ -200,7 +202,6 @@ class Filament:
     def __init__(self, db, monitor, file_needs):
         self.db, self.monitor = db, monitor
         self.file_needs = file_needs  # callable(c, job) -> the sliced file's filaments for what was printed
-        self.changed = {}  # (printer id, slot or spool) -> how many looks in a row something else was there
         with db() as c:
             c.executescript('''
             CREATE TABLE IF NOT EXISTS spools(id TEXT PRIMARY KEY,material TEXT NOT NULL,brand TEXT NOT NULL DEFAULT '',name TEXT NOT NULL DEFAULT '',color TEXT NOT NULL DEFAULT '',net_grams REAL NOT NULL,start_grams REAL NOT NULL,price REAL,low_grams REAL,notes TEXT NOT NULL DEFAULT '',printer_id TEXT REFERENCES printers(id) ON DELETE SET NULL,slot TEXT NOT NULL DEFAULT '',slot_mark TEXT NOT NULL DEFAULT '',tag TEXT NOT NULL DEFAULT '',ref TEXT NOT NULL DEFAULT '',finished_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
@@ -209,6 +210,7 @@ class Filament:
             CREATE INDEX IF NOT EXISTS filament_usage_job ON filament_usage(job_id);
             CREATE TABLE IF NOT EXISTS filament_settings(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);
             ''')
+        self.slots = SlotKeeper(self)
 
     # --- Reading ---
 
@@ -260,57 +262,13 @@ class Filament:
             conn = self.monitor.connections.get(row['id'])
         return loaded_slots(status, (conn.job_facts() or {}).get('tags') if conn else None)
 
-    # --- Following spools from slot to slot ---
-
-    def place(self, c, spool_id, printer_id, slot, stamp):
-        """Put a spool in a slot, taking out the one that was there. An empty slot takes the spool off the printer."""
-        if printer_id and slot:
-            c.execute(
-                "UPDATE spools SET printer_id=NULL,slot='',slot_mark='',updated_at=? WHERE printer_id=? AND slot=? AND id!=?",
-                (stamp, printer_id, slot, spool_id),
-            )
-        else:
-            printer_id, slot = None, ''
+    def insert(self, c, fields, stamp):
+        """Add one spool and return its id."""
+        row = {'id': str(uuid.uuid4()), **fields, 'created_at': stamp, 'updated_at': stamp}
         c.execute(
-            "UPDATE spools SET printer_id=?,slot=?,slot_mark='',updated_at=? WHERE id=?",
-            (printer_id, slot, stamp, spool_id),
+            'INSERT INTO spools(' + ','.join(row) + ') VALUES (' + ','.join('?' * len(row)) + ')', tuple(row.values())
         )
-
-    def steady(self, key, different):
-        """True once something else has been seen often enough in a row to believe it."""
-        if not different:
-            self.changed.pop(key, None)
-            return False
-        self.changed[key] = self.changed.get(key, 0) + 1
-        if self.changed[key] < STEADY:
-            return False
-        del self.changed[key]
-        return True
-
-    def watch(self, c, printer_id, slots, stamp):
-        """Notice swapped spools. An empty slot says nothing: the same spool often goes back in."""
-        rows = c.execute(
-            "SELECT id,slot,slot_mark,tag FROM spools WHERE printer_id=? AND slot!=''", (printer_id,)
-        ).fetchall()
-        for s in rows:
-            slot = slots.get(s['slot'])
-            if not slot or slot['empty']:
-                continue
-            mark = slot['tag'] or f'{slot["material"]}|{slot["color"]}'
-            if not s['slot_mark']:
-                # The owner just said this spool is here, so what the printer reports is this spool.
-                known = slot['tag'] and c.execute('SELECT 1 FROM spools WHERE tag=?', (slot['tag'],)).fetchone()
-                tag = slot['tag'] if slot['tag'] and not known and not s['tag'] else s['tag']
-                c.execute('UPDATE spools SET slot_mark=?,tag=? WHERE id=?', (mark, tag, s['id']))
-            elif self.steady((printer_id, s['id']), mark != s['slot_mark']):
-                self.place(c, s['id'], None, '', stamp)
-        for key, slot in slots.items():
-            if not slot['tag'] or slot['empty']:
-                continue
-            s = c.execute('SELECT id,printer_id,slot FROM spools WHERE tag=? AND finished_at IS NULL', (slot['tag'],))
-            s = s.fetchone()
-            if s and self.steady((printer_id, key), (s['printer_id'], s['slot']) != (printer_id, key)):
-                self.place(c, s['id'], printer_id, key, stamp)
+        return row['id']
 
     # --- Recording what a print used ---
 
@@ -420,13 +378,12 @@ def register_filament(app, db):
         return found[0]
 
     def public(s):
-        return {k: v for k, v in s.items() if k not in ('tag', 'slot_mark', 'ref', 'start_grams', 'updated_at')}
+        hidden = ('tag', 'slot_mark', 'ref', 'start_grams', 'updated_at')
+        return {**{k: v for k, v in s.items() if k not in hidden}, 'tagged': bool(s['tag'])}
 
-    def insert(c, id, fields):
-        row = {'id': id, **fields, 'created_at': now(), 'updated_at': now()}
-        c.execute(
-            'INSERT INTO spools(' + ','.join(row) + ') VALUES (' + ','.join('?' * len(row)) + ')', tuple(row.values())
-        )
+    def answer(c, id, printer_id, slot):
+        for job_id in filament.slots.answer(c, spool_or_404(c, id), printer_id, slot, now()):
+            app.extensions['resync_print_log'](c, job_id)
 
     def wanted_slot(c, p):
         """(printer id, slot) the owner chose, or (None, '') for the shelf."""
@@ -440,7 +397,10 @@ def register_filament(app, db):
         return printer_id, slot
 
     @app.get('/filament')
-    def filament_page():
+    @app.get('/filament/labels')
+    @app.get('/s/<code>')
+    def filament_page(code=None):
+        # Labels and a scanned label's page are drawn in the browser too.
         return send_from_directory(app.static_folder, 'index.html')
 
     @app.get('/api/filament')
@@ -470,6 +430,7 @@ def register_filament(app, db):
                 'spools': spools,
                 'printers': printers,
                 'attention': jobs,
+                'notes': filament.slots.notes(c),
                 'settings': {**filament.settings(c), 'currencies': CURRENCIES},
                 'recent': {'days': ATTENTION_DAYS, **filament.total_used(c, 'u.created_at>=?', (since,))},
             }
@@ -486,10 +447,26 @@ def register_filament(app, db):
                 if p['currency'] not in CURRENCIES:
                     raise ValueError('Choose a currency from the list.')
                 s['currency'] = p['currency']
+            if 'address' in p:
+                s['address'] = web_address(p['address'])
             c.execute(
                 'INSERT INTO filament_settings VALUES (1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
                 (json.dumps(s),),
             )
+        return jsonify(ok=True)
+
+    @app.post('/api/filament/notes')
+    def answer_note():
+        """'ok' puts a question or note away; 'undo' takes back what Forma worked out by itself."""
+        p = payload()
+        if p.get('action') not in ('ok', 'undo'):
+            raise ValueError('Choose what to do with this note.')
+        with db() as c:
+            printer_id, slot = wanted_slot(c, p)
+            if p['action'] == 'ok':
+                filament.slots.dismiss(c, printer_id, slot)
+            elif not filament.slots.undo(c, printer_id, slot, now()):
+                abort(409, 'This was already changed.')
         return jsonify(ok=True)
 
     @app.post('/api/spools')
@@ -504,14 +481,22 @@ def register_filament(app, db):
         copies = p.get('copies', 1)
         if isinstance(copies, bool) or not isinstance(copies, int) or not 1 <= copies <= MAX_COPIES:
             raise ValueError(f'Add from 1 to {MAX_COPIES} spools at a time.')
-        ids = [str(uuid.uuid4()) for _ in range(copies)]
         with db() as c:
             printer_id, slot = wanted_slot(c, p)
-            for id in ids:
-                insert(c, id, fields)
+            ids = [filament.insert(c, fields, now()) for _ in range(copies)]
             if slot:
-                filament.place(c, ids[0], printer_id, slot, now())
+                answer(c, ids[0], printer_id, slot)
         return jsonify(ids=ids), 201
+
+    @app.post('/api/spools/<id>/another')
+    def another_spool(id):
+        """The owner bought this filament again: a new full spool on the shelf."""
+        with db() as c:
+            old = spool_or_404(c, id)
+            kept = ('material', 'brand', 'name', 'color', 'net_grams', 'price', 'low_grams', 'notes')
+            fields = {**{k: old[k] for k in kept}, 'start_grams': old['net_grams']}
+            new = filament.insert(c, fields, now())
+        return jsonify(id=new), 201
 
     @app.post('/api/spools/import')
     def import_spools():
@@ -541,7 +526,7 @@ def register_filament(app, db):
                 items.append({**shown, 'label': spool_label(fields), 'left_grams': left, 'used_up': used_up})
                 if p.get('save') and (p.get('used_up') or not used_up):
                     fields.update(start_grams=left, ref=spool['ref'], finished_at=now() if used_up else None)
-                    insert(c, str(uuid.uuid4()), fields)
+                    filament.insert(c, fields, now())
                     added += 1
         return jsonify(items=items, already=already, problems=problems, added=added)
 
@@ -566,11 +551,11 @@ def register_filament(app, db):
                         (str(uuid.uuid4()), id, exact - left, now()),
                     )
             if fields.get('finished_at'):
-                filament.place(c, id, None, '', now())
+                filament.slots.place(c, id, None, '', now())
             elif 'slot' in p:
                 place = wanted_slot(c, p)
                 if place != (old['printer_id'], old['slot']):
-                    filament.place(c, id, *place, now())
+                    answer(c, id, *place)
             if 'price' in fields or 'net_grams' in fields:
                 s = spool_or_404(c, id)
                 c.execute(
@@ -586,6 +571,18 @@ def register_filament(app, db):
             c.execute("DELETE FROM filament_usage WHERE spool_id=? AND source='adjust'", (id,))
             c.execute('DELETE FROM spools WHERE id=?', (id,))
         return jsonify(ok=True)
+
+    @app.get('/api/spools/<id>/qr.svg')
+    def spool_qr(id):
+        """The code on a spool's label. It opens that spool in Forma; it holds nothing else."""
+        address = web_address(request.args.get('address', ''))
+        if not address:
+            raise ValueError('Enter the address you use to open Forma, such as http://192.168.1.20:8080.')
+        with db() as c:
+            spool_or_404(c, id)
+        out = io.BytesIO()
+        segno.make(f'{address}/s/{id[:8]}', error='m', micro=False).save(out, kind='svg', border=2, light='#fff')
+        return app.response_class(out.getvalue(), mimetype='image/svg+xml')
 
     @app.get('/api/spools/<id>/usage')
     def spool_usage(id):

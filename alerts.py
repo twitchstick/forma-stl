@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from flask import jsonify, request
 
-EVENTS = ('finished', 'failed', 'paused', 'error', 'low')
+EVENTS = ('finished', 'failed', 'paused', 'error', 'low', 'spool')
 DISCORD_HOSTS = ('discord.com', 'discordapp.com', 'ptb.discord.com', 'canary.discord.com')
 DISCORD_PATH = re.compile(r'^/api/(v\d{1,2}/)?webhooks/\d{5,30}/[A-Za-z0-9_-]{10,200}$')
 TOPIC = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
@@ -40,6 +40,7 @@ COLORS = {
     'paused': 0xE09A2C,
     'error': 0xD9583B,
     'low': 0xE09A2C,
+    'spool': 0x3D86C9,
     'test': 0x3D86C9,
 }
 TAGS = {
@@ -48,6 +49,7 @@ TAGS = {
     'paused': 'warning',
     'error': 'warning',
     'low': 'thread',
+    'spool': 'question',
     'test': 'bell',
 }
 

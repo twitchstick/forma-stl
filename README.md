@@ -275,11 +275,11 @@ Prints started from MakerWorld are often named after the print profile instead o
 - **Phone, through [ntfy](https://ntfy.sh)**: install the ntfy app, press **Create one** for a hard-to-guess topic, and subscribe to that topic in the app. On the public ntfy.sh server anyone who knows the topic can read the alerts, and photos stay there for a few hours. Your own ntfy server, with an optional access token, also works.
 - **Discord**: paste a channel's webhook address.
 
-Choose which events to send: finished, failed, paused, a serious printer problem, or a spool that runs low. Cancelling a print yourself sends nothing. Alerts contain the printer's name, the print's name, times, error codes and, unless you turn it off, a camera photo. Nothing is sent anywhere until you add a destination. The Discord address and ntfy token are write-only like the printer access codes: the app never shows them again, but the full backup contains them.
+Choose which events to send: finished, failed, paused, a serious printer problem, a spool that runs low, or a new roll Forma can't identify. Cancelling a print yourself sends nothing. Alerts contain the printer's name, the print's name, times, error codes and, unless you turn it off, a camera photo. Nothing is sent anywhere until you add a destination. The Discord address and ntfy token are write-only like the printer access codes: the app never shows them again, but the full backup contains them.
 
 ## Filament
 
-Open **Filament** in the sidebar (`/filament`) and add your spools: material, brand, color, how much is left and, if you like, the price. Under **Loaded now**, choose which spool is in each AMS slot or toolhead, or use **Add as a new spool** to start from what the printer reports. When a recorded print ends, Forma takes what it used off those spools.
+Open **Filament** in the sidebar (`/filament`) and add your spools: material, brand, color, how much is left and, if you like, the price. Under **Loaded now**, choose which spool is in each AMS slot or toolhead, or use **Add as a new spool** to start from what the printer reports. Bambu Lab spools with a tag are filled in for you. When a recorded print ends, Forma takes what it used off those spools.
 
 **Bringing in a list you already have.** Choose **Import** and pick the CSV file from [3D Filament Profiles](https://3dfilamentprofiles.com) (**My Spools**, then **Export My Spools (CSV)**). You see what is in the file before anything is saved.
 
@@ -289,6 +289,16 @@ Open **Filament** in the sidebar (`/filament`) and add your spools: material, br
 
 Identical spools share one card with a count. Click its name to see each one.
 
+**When you get a new roll**
+
+- **One you have had before:** press **+1** on its card. It works on used-up spools too: search for the filament and press **Show**.
+- **A Bambu Lab roll with a tag:** just load it. Forma finds it on your shelf by its type and color, or adds it if you have none. Of several alike it takes the one with the nearest weight, and if the printer measures clearly more or less than Forma has, the printer's figure is used. **New rolls** at the top of the page says what was done, with **Undo**. From then on the spool is followed from slot to slot and printer to printer.
+- **Any other roll:** set its material and color on the printer as usual. Forma notices and asks **Which spool?**, likeliest first. If a roll comes out and one just like it goes in, Forma asks whether it is the same spool, but only when you have another that looks alike. Prints made before you answer are moved to the spool you choose.
+
+If you have set up alerts, the question reaches your phone too; you can turn it off under **Print history → Alerts**. The very first time Forma sees a printer it asks nothing; use **Loaded now** for what is already in it.
+
+**QR labels** help with rolls that have no tag. Open a spool and choose **QR label**, or **Print QR labels** beside **Loaded now** for everything that is loaded. Check the address first: it must be the one your phone uses to open Forma, such as `http://192.168.1.20:8080`. Print on paper or on a 40 × 30 mm label printer. Scan a label with your phone's camera and tap the slot the spool is going in. Labels stop working if that address changes. They hold only the address and a short spool code, and Forma still asks you to sign in.
+
 **Where the grams come from**, best first:
 
 - **Snapmaker U1:** the slicer's figure for each toolhead, which the printer reports with the file.
@@ -297,7 +307,6 @@ Identical spools share one card with a count. Click its name to see each one.
 
 If none of these is available, or it is unclear which spool a print used, Forma subtracts nothing and lists the print under **Prints to fill in**. Enter the grams your slicer showed, or skip it. A failed or cancelled print counts for the share that was printed, marked *about*. To correct any print, open it in **Print history** and use **Correct the filament used**.
 
-- **Swapping spools.** Bambu Lab spools with a tag are recognized and followed from slot to slot and printer to printer, once you have told Forma where each one is the first time. Other spools are recognized only by the material and color set on the printer: when those change, Forma takes the old spool out of the slot and asks which one is there. If you swap in a spool with the same material and color, choose it yourself.
 - **Weighing.** To correct what is left, weigh the spool, subtract the weight of an empty one, and enter it under **Left now**.
 - **Low spools.** The limit is 150 g unless you change it under **Settings** on the Filament page or for one spool. The warning is sent once, when a print takes a spool below its limit.
 - **Costs** use each spool's price. Adding or changing a price updates the prints that used that spool.

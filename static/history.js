@@ -274,7 +274,7 @@ $('#delete-job').onclick = async () => {
 };
 
 // ---------- Alerts ----------
-const ALERT_EVENTS = ['finished', 'failed', 'paused', 'error', 'low'];
+const ALERT_EVENTS = ['finished', 'failed', 'paused', 'error', 'low', 'spool'];
 const alertService = (key) => (key === 'discord' ? 'Discord' : 'Phone');
 function showAlertSettings(s) {
   const form = $('#alerts-form'),

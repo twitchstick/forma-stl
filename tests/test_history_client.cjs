@@ -67,7 +67,7 @@ async function open(address) {
       has_ntfy_token: false,
       ntfy_server: 'https://ntfy.sh',
       ntfy_topic: '',
-      events: { finished: true, failed: true, paused: true, error: true, low: true },
+      events: { finished: true, failed: true, paused: true, error: true, low: true, spool: true },
       photos: true,
       auto_board: true,
       last: {},
@@ -235,7 +235,7 @@ async function open(address) {
   await settle();
   const saved = page.last('PATCH', /alerts$/).body;
   assert.equal(saved.discord_url, SECRET);
-  assert.deepEqual(saved.events, { finished: true, failed: true, paused: false, error: true, low: true });
+  assert.deepEqual(saved.events, { finished: true, failed: true, paused: false, error: true, low: true, spool: true });
   assert.equal($('#alerts-message').textContent, 'Phone: test sent. Discord: Discord refused the alert (error 404).');
   assert.equal(alerts.elements.discord_url.value, '');
   assert.equal($('#discord-saved').hidden, false);

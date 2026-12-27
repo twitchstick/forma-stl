@@ -113,11 +113,21 @@ const bytes = (n) =>
       : n >= 1024
         ? Math.round(n / 1024) + ' KB'
         : n + ' B';
-function notify(message) {
+// A message at the bottom of the page, with a button when there is something to take back.
+function notify(message, undo) {
   $('#toast').textContent = message;
+  if (undo) {
+    const button = document.createElement('button');
+    button.textContent = 'Undo';
+    button.onclick = () => {
+      $('#toast').hidden = true;
+      undo();
+    };
+    $('#toast').append(button);
+  }
   $('#toast').hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => ($('#toast').hidden = true), 4500);
+  toastTimer = setTimeout(() => ($('#toast').hidden = true), undo ? 8000 : 4500);
 }
 async function api(path, options = {}) {
   const response = await fetch(path, {
