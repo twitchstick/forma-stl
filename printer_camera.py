@@ -1,0 +1,379 @@
+"""Read-only printer cameras, shared by every viewer.
+
+P1/A1-series printers stream JPEG pictures over TLS on port 6000 after an
+80-byte login packet. H2D, H2S and X1 printers serve RTSPS on port 322, read
+here with PyAV (FFmpeg linked into the Python package, with TLS), so the access
+code never appears on a command line.
+
+One upstream per printer is opened on demand and closed about 30 seconds after
+the last viewer leaves. Error messages are written here and never include the
+access code or a URL containing it.
+"""
+
+import io
+import logging
+import os
+import socket
+import ssl
+import struct
+import threading
+import time
+
+from printer_status import RTSP_PRESETS
+
+log = logging.getLogger('forma.cameras')
+
+JPEG_PORT = 6000
+RTSP_PORT = 322
+USERNAME = 'bblp'
+MAX_FRAME = 4 * 1024 * 1024
+IDLE_STOP = 30  # seconds an unwatched camera stays open
+FPS = 6  # pictures per second taken from an RTSP stream
+MAX_WIDTH = 1280
+MAX_VIEWERS = max(1, int(os.environ.get('FORMA_CAMERA_VIEWERS', '6')))
+MAX_STREAM_SECONDS = 30 * 60  # long streams end; the page reconnects
+BOUNDARY = 'formaframe'
+
+
+class CameraError(Exception):
+    """A camera problem described for the person using Forma (no secrets)."""
+
+
+def auth_packet(code, username=USERNAME):
+    """The 80-byte login for the port 6000 JPEG stream."""
+    user, secret = username.encode('ascii'), code.encode('ascii')
+    if len(user) > 32 or len(secret) > 32:
+        raise CameraError('The access code is too long for the camera login.')
+    return struct.pack('<IIII', 0x40, 0x3000, 0, 0) + user.ljust(32, b'\0') + secret.ljust(32, b'\0')
+
+
+def read_exact(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise CameraError('The camera closed the connection.')
+        data += chunk
+    return bytes(data)
+
+
+def read_frame(sock):
+    """One JPEG: a 16-byte header whose first four bytes are the little-endian length, then the picture."""
+    header = read_exact(sock, 16)
+    length = int.from_bytes(header[:4], 'little')
+    if not 0 < length <= MAX_FRAME:
+        raise CameraError('The camera sent an unexpected picture size.')
+    frame = read_exact(sock, length)
+    if not (frame.startswith(b'\xff\xd8') and frame.endswith(b'\xff\xd9')):
+        raise CameraError('The camera sent something that is not a JPEG picture.')
+    return frame
+
+
+def tls_context():
+    # Printer certificates are self-signed: always encrypted, never verifiable.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+def jpeg_source(host, code, stop, port=JPEG_PORT):
+    """Yield JPEG pictures from a P1/A1-series camera."""
+    try:
+        raw = socket.create_connection((host, port), timeout=8)
+    except OSError as exc:
+        raise CameraError('Can’t reach the camera on port ' + str(port) + ' (' + type(exc).__name__ + ').') from None
+    try:
+        sock = tls_context().wrap_socket(raw, server_hostname=None)
+    except (OSError, ssl.SSLError):
+        raw.close()
+        raise CameraError('The camera’s secure connection failed.') from None
+    try:
+        sock.settimeout(12)
+        sock.sendall(auth_packet(code))
+        while not stop.is_set():
+            try:
+                yield read_frame(sock)
+            except socket.timeout:
+                raise CameraError('The camera stopped sending pictures. Check the access code.') from None
+            except (OSError, ssl.SSLError):
+                raise CameraError('The camera connection dropped.') from None
+    finally:
+        sock.close()
+
+
+def rtsp_source(host, code, stop, port=RTSP_PORT, fps=FPS, max_width=MAX_WIDTH):
+    """Yield JPEG pictures from an RTSPS camera (H2D, H2S, X1), scaled and rate-limited."""
+    try:
+        import av
+    except ImportError:
+        raise CameraError('Camera streaming needs the PyAV package.') from None
+    url = 'rtsps://' + USERNAME + ':' + code + '@' + host + ':' + str(port) + '/streaming/live/1'
+    try:
+        container = av.open(
+            url, options={'rtsp_transport': 'tcp', 'timeout': '8000000', 'tls_verify': '0'}, timeout=(10, 10)
+        )
+    except Exception as exc:
+        # FFmpeg error text repeats the URL, which holds the access code: never pass it on.
+        if 'Unauthorized' in str(exc) or '401' in str(exc):
+            raise CameraError('The camera refused the access code.') from None
+        raise CameraError('Can’t open the camera stream on port ' + str(port) + '.') from None
+    del url
+    try:
+        stream = container.streams.video[0]
+        stream.thread_type = 'AUTO'
+        last = 0.0
+        for frame in container.decode(stream):
+            if stop.is_set():
+                return
+            now = time.monotonic()
+            if now - last < 1 / fps:
+                continue
+            last = now
+            width, height = frame.width, frame.height
+            if width > max_width:
+                width, height = max_width, max(2, round(height * max_width / width / 2) * 2)
+            image = frame.to_image(width=width, height=height)
+            out = io.BytesIO()
+            image.save(out, 'JPEG', quality=75)
+            yield out.getvalue()
+    except CameraError:
+        raise
+    except Exception:
+        raise CameraError('The camera stream stopped.') from None
+    finally:
+        try:
+            container.close()
+        except Exception:
+            pass
+
+
+def fake_source(label):
+    def source(stop):
+        from printer_fixtures import camera_frame
+
+        while not stop.is_set():
+            yield camera_frame(label)
+            stop.wait(0.5)
+
+    return source
+
+
+class CameraStream:
+    """One printer's camera: a background reader and the latest picture."""
+
+    def __init__(self, key, source, idle_stop=IDLE_STOP, clock=time.monotonic):
+        self.key = key
+        self.source = source  # callable(stop_event) -> iterator of JPEG bytes
+        self.idle_stop = idle_stop
+        self.clock = clock
+        self.cond = threading.Condition()
+        self.frame = None
+        self.frame_at = 0.0
+        self.seq = 0
+        self.error = ''
+        self.viewers = 0
+        self.last_used = clock()
+        self.started_at = 0.0
+        self.stop_event = threading.Event()
+        self.thread = None
+        self.upstreams = 0  # how many times the camera was opened (tests)
+
+    @property
+    def running(self):
+        return bool(self.thread and self.thread.is_alive())
+
+    def touch(self):
+        with self.cond:
+            self.last_used = self.clock()
+            if not self.running and not self.stop_event.is_set():
+                self.started_at = self.clock()
+                self.thread = threading.Thread(target=self.run, name='forma-camera', daemon=True)
+                self.thread.start()
+
+    def idle(self):
+        return self.viewers == 0 and self.clock() - self.last_used > self.idle_stop
+
+    def run(self):
+        delay = 2
+        while not self.stop_event.is_set():
+            with self.cond:
+                if self.idle():
+                    break
+                self.upstreams += 1
+            try:
+                for frame in self.source(self.stop_event):
+                    with self.cond:
+                        self.frame, self.frame_at, self.error = frame, self.clock(), ''
+                        self.seq += 1
+                        self.cond.notify_all()
+                        if self.idle():
+                            break
+                    delay = 2
+                    if self.stop_event.is_set():
+                        break
+                else:
+                    with self.cond:
+                        self.error = self.error or 'The camera stopped sending pictures.'
+            except CameraError as exc:
+                with self.cond:
+                    self.error = str(exc)
+                    self.cond.notify_all()
+            except Exception as exc:
+                log.warning('Camera reader failed (%s)', type(exc).__name__)
+                with self.cond:
+                    self.error = 'The camera stopped unexpectedly.'
+                    self.cond.notify_all()
+            with self.cond:
+                if self.idle():
+                    break
+            self.stop_event.wait(delay)
+            delay = min(delay * 2, 30)
+        with self.cond:
+            self.thread = None
+            self.cond.notify_all()
+
+    def stop(self):
+        self.stop_event.set()
+        with self.cond:
+            self.cond.notify_all()
+
+    def wait_frame(self, after, timeout):
+        """The next picture newer than seq `after`, or None after timeout."""
+        deadline = self.clock() + timeout
+        with self.cond:
+            while self.seq <= after and not self.stop_event.is_set():
+                remaining = deadline - self.clock()
+                if remaining <= 0:
+                    return None
+                self.cond.wait(remaining)
+            return (self.seq, self.frame) if self.seq > after else None
+
+
+class CameraHub:
+    """All printer cameras, with a cap on simultaneous live viewers."""
+
+    def __init__(self, fake=None, max_viewers=MAX_VIEWERS, idle_stop=IDLE_STOP, source_factory=None):
+        self.fake = os.environ.get('FORMA_FAKE_PRINTERS') == '1' if fake is None else fake
+        self.max_viewers = max_viewers
+        self.idle_stop = idle_stop
+        self.source_factory = source_factory or self.default_source
+        self.streams = {}
+        self.viewers = 0
+        self.lock = threading.Lock()
+
+    def default_source(self, row, kind):
+        if self.fake:
+            return fake_source(row['name'] + ' · test picture')
+        host, code = row['host'], row['access_code']
+        if kind == 'rtsp':
+            return lambda stop: rtsp_source(host, code, stop)
+        return lambda stop: jpeg_source(host, code, stop)
+
+    @staticmethod
+    def kind_for(row, reported=None):
+        if reported in ('rtsp', 'jpeg'):
+            return reported
+        return 'rtsp' if (row.get('preset') or '').lower() in RTSP_PRESETS else 'jpeg'
+
+    def stream(self, row, reported=None):
+        kind = self.kind_for(row, reported)
+        key = (row['host'], row['access_code'], kind)
+        with self.lock:
+            current = self.streams.get(row['id'])
+            if current and current.key != key:
+                current.stop()
+                current = None
+            if not current:
+                current = CameraStream(key, self.source_factory(row, kind), self.idle_stop)
+                self.streams[row['id']] = current
+        return current
+
+    def forget(self, keep_ids):
+        with self.lock:
+            for id in list(self.streams):
+                if id not in keep_ids:
+                    self.streams.pop(id).stop()
+
+    def stop(self):
+        self.forget(())
+
+    def snapshot(self, row, reported=None, wait=10, fresh=10):
+        """The latest picture (waiting for one if the camera was closed), or raise CameraError."""
+        stream = self.stream(row, reported)
+        stream.touch()
+        with stream.cond:
+            # Only a picture from the camera's current session counts as the latest.
+            if stream.frame and stream.frame_at >= stream.started_at and stream.clock() - stream.frame_at < fresh:
+                return stream.frame
+            seq = stream.seq
+        got = stream.wait_frame(seq, wait)
+        if got:
+            return got[1]
+        raise CameraError(stream.error or 'The camera did not send a picture in time.')
+
+    def acquire(self):
+        with self.lock:
+            if self.viewers >= self.max_viewers:
+                return False
+            self.viewers += 1
+            return True
+
+    def release(self):
+        with self.lock:
+            self.viewers = max(0, self.viewers - 1)
+
+    def mjpeg(self, row, reported=None, max_seconds=MAX_STREAM_SECONDS, wait=5):
+        """multipart/x-mixed-replace body. Call acquire() first; the slot is released when the viewer leaves."""
+        stream = self.stream(row, reported)
+        with stream.cond:
+            stream.viewers += 1
+        stream.touch()
+        return MjpegBody(self, stream, max_seconds, wait)
+
+
+class MjpegBody:
+    """Iterable response body. close() (called by the server when the viewer leaves) frees the slot,
+    even if the body was never iterated."""
+
+    def __init__(self, hub, stream, max_seconds, wait):
+        self.hub, self.stream, self.max_seconds, self.wait = hub, stream, max_seconds, wait
+        self.closed = False
+        self.lock = threading.Lock()
+
+    def __iter__(self):
+        stream, wait = self.stream, self.wait
+        started = time.monotonic()
+        seq, quiet = 0, 0.0
+        while not self.closed and time.monotonic() - started < self.max_seconds:
+            got = stream.wait_frame(seq, wait)
+            if got:
+                seq, frame = got
+                quiet = 0.0
+            else:
+                quiet += wait
+                if stream.stop_event.is_set() or quiet >= 30:
+                    return
+                # Repeat the last picture so a viewer who left is noticed and their thread freed.
+                frame = stream.frame
+                if frame is None:
+                    continue
+            yield (
+                b'--'
+                + BOUNDARY.encode()
+                + b'\r\nContent-Type: image/jpeg\r\nContent-Length: '
+                + str(len(frame)).encode()
+                + b'\r\n\r\n'
+                + frame
+                + b'\r\n'
+            )
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+        with self.stream.cond:
+            self.stream.viewers -= 1
+            self.stream.last_used = self.stream.clock()
+        self.hub.release()

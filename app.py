@@ -28,6 +28,7 @@ from makerworld_import import MakerWorldBridge
 from catalog_tools import register_catalog_tools
 from projects import register_projects
 from printer_status import PrinterMonitor
+from printers_live import register_printer_live
 from slicers import register_slicers
 from account import Account
 from source_import import SourceImports
@@ -514,6 +515,7 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
     register_slicers(app, db, data, library)
     # Live printer status connects to printers only in the running server, never in tests.
     app.extensions['printer_monitor'] = PrinterMonitor(db)
+    register_printer_live(app, db)
 
     @app.get('/api/watch')
     def watch_status():
@@ -770,8 +772,13 @@ def require_password(app):
     )
 
 
+def server_threads(camera_viewers):
+    return int(os.environ.get('FORMA_THREADS', '0')) or 8 + camera_viewers
+
+
 if __name__ == '__main__':
     from waitress import serve
+    from printer_camera import MAX_VIEWERS
 
     forma = create_app(start_watcher=True)
     require_password(forma)
@@ -779,6 +786,8 @@ if __name__ == '__main__':
         forma,
         host=os.environ.get('HOST', '0.0.0.0'),
         port=int(os.environ.get('PORT', '8080')),
-        threads=6,
+        # Each live camera view holds a thread for as long as it is open, and live views are
+        # capped at FORMA_CAMERA_VIEWERS (default 6), so 8 threads always stay free for the app.
+        threads=server_threads(MAX_VIEWERS),
         max_request_body_size=512 * 1024 * 1024,
     )

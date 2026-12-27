@@ -761,6 +761,7 @@ class PrinterMonitor:
         self.connections = {}
         self.running = False
         self.lock = threading.Lock()
+        self.listeners = []  # called after every reload, e.g. to close removed cameras
 
     def rows(self):
         with self.db() as c:
@@ -781,6 +782,8 @@ class PrinterMonitor:
         return row.get('conn_kind') == 'bambu' and row.get('conn_enabled') and row.get('host') and row.get('serial')
 
     def reload(self):
+        for listener in self.listeners:
+            listener()
         if not self.running:
             return
         rows = {r['id']: r for r in self.rows() if self.wanted(r) and (r.get('access_code') or self.fake)}
