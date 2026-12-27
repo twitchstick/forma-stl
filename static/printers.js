@@ -146,6 +146,7 @@ function enterPrinters() {
   if (typeof modelPageId !== 'undefined' && modelPageId) leaveModelPage({ replace: true });
   if (typeof closeBoard === 'function') closeBoard();
   if (typeof closeHistory === 'function') closeHistory();
+  if (typeof closeFilament === 'function') closeFilament();
   document.body.classList.add('viewing-printers');
   $('#printers-nav').classList.add('active');
   $$('.nav-item[data-view]').forEach((b) => b.classList.remove('active'));
@@ -379,7 +380,7 @@ function wifiText(dbm) {
   return `<strong>${dbm} dBm</strong><small>${quality}</small>`;
 }
 function trayRow(t, label) {
-  return `<li class="tray-row${t.active ? ' is-active' : ''}">${swatch(t, true)}<div class="tray-text"><strong>${escapeHTML(label)} · ${escapeHTML(t.material || 'Empty')}</strong><small>${escapeHTML([t.name, t.active ? 'in use' : ''].filter(Boolean).join(' · '))}</small></div><div class="tray-remaining">${t.remaining != null ? `<span class="fan-meter"><span data-progress="${t.remaining}"></span></span><small>${t.remaining}%</small>` : `<small>${t.empty || t.tracked === false ? '' : 'Unknown'}</small>`}</div></li>`;
+  return `<li class="tray-row${t.active ? ' is-active' : ''}">${swatch(t, true)}<div class="tray-text"><strong>${escapeHTML(label)} · ${escapeHTML(t.material || 'Empty')}</strong><small>${escapeHTML([t.name, t.active ? 'in use' : ''].filter(Boolean).join(' · '))}</small></div><div class="tray-remaining">${t.remaining != null ? `<span class="fan-meter"><span data-progress="${t.remaining}"></span></span><small>${t.remaining}%</small>` : `<small>${t.empty || t.tracked === false || t.spool ? '' : 'Unknown'}</small>`}${t.spool ? `<small class="${t.spool.low ? 'spool-low' : ''}" title="${escapeHTML(t.spool.label)}">${Math.round(t.spool.left_grams)} g left</small>` : ''}</div></li>`;
 }
 function liveStats(p) {
   const state = liveState(p),

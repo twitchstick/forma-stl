@@ -56,6 +56,7 @@ function openBoard({ push = true } = {}) {
   if (typeof modelPageId !== 'undefined' && modelPageId) leaveModelPage({ replace: true });
   if (typeof closePrinters === 'function') closePrinters();
   if (typeof closeHistory === 'function') closeHistory();
+  if (typeof closeFilament === 'function') closeFilament();
   if (push && location.pathname !== '/projects') history.pushState({ projects: true }, '', '/projects');
   document.body.classList.add('viewing-board');
   $('#board').hidden = false;

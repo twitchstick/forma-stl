@@ -19,6 +19,7 @@ from flask import abort, jsonify, request, send_file, send_from_directory
 from catalog_tools import text
 from printer_status import ACTIVE_STATES, HMS_KNOWN_TEXT
 from projects import move_plate, reference, set_printed
+from spools import loaded_slots, slot_key
 
 POLL_SECONDS = 5
 PHOTO_FOLDER = 'print-photos'
@@ -84,6 +85,8 @@ def observe(status, facts):
         'layer': job['layer'],
         'layers': job['total_layers'],
         'filaments': [{'name': t['name'] or t['material'], 'color': t['color']} for t in feeding],
+        'fed': [slot_key(t['unit'], t['id']) for t in feeding],
+        'slots': loaded_slots(status, facts['tags']),
         'print_error_now': status['errors']['print_error'],
         'hms': status['errors']['hms'],
     }
@@ -264,6 +267,12 @@ def sync_model_log(c, job, stamp):
     if job['log_id']:
         c.execute('DELETE FROM print_logs WHERE id=?', (job['log_id'],))
     log_id = None
+    used = c.execute(
+        'SELECT name,grams FROM filament_usage WHERE job_id=? ORDER BY grams DESC', (job['id'],)
+    ).fetchall()
+    filament = [f'{u["name"] or "Filament"} ({u["grams"]:.0f} g)' for u in used if u['grams'] >= 0.5] or [
+        f['name'] for f in json.loads(job['filaments']) if f.get('name')
+    ]
     if job['model_id'] and job['state'] in ('success', 'failed'):
         log_id = str(uuid.uuid4())
         minutes = (epoch(job['ended_at']) - epoch(job['started_at'])) / 60
@@ -281,7 +290,7 @@ def sync_model_log(c, job, stamp):
                 job['printer_id'],
                 job['printer_name'],
                 datetime.fromtimestamp(epoch(job['ended_at'])).date().isoformat(),
-                ', '.join(f['name'] for f in json.loads(job['filaments']) if f.get('name'))[:300],
+                ', '.join(filament)[:300],
                 '',
                 'Success' if job['state'] == 'success' else 'Failed',
                 note,
@@ -292,9 +301,9 @@ def sync_model_log(c, job, stamp):
 
 
 class PrintRecorder:
-    def __init__(self, db, monitor, alerts, cameras, folder, clock=time.time, first_part=None):
+    def __init__(self, db, monitor, alerts, cameras, folder, filament, clock=time.time, first_part=None):
         self.db, self.monitor, self.alerts, self.cameras = db, monitor, alerts, cameras
-        self.folder = folder
+        self.folder, self.filament = folder, filament
         self.first_part = first_part  # callable(c, plate) -> the name of its first part
         self.clock = clock
         self.matched = set()  # job ids already looked up on the board
@@ -352,6 +361,7 @@ class PrintRecorder:
     def record(self, printer, obs, now):
         events = []  # (event, job, message) collected here and sent after the transaction
         with self.db() as c:
+            self.filament.watch(c, printer['id'], obs['slots'], iso(now))
             job = self.open_job(c, printer['id'])
             paused_before = bool(job and job['state'] == 'paused')
             if obs['state'] in ACTIVE_STATES and not is_calibration(obs):
@@ -425,6 +435,8 @@ class PrintRecorder:
             'layer': obs['layer'],
             'layers': obs['layers'],
             'filaments': '[]',
+            'feeds': '{}',
+            'weighed': 0,
             'error': '',
             'notes': '',
             'plate_id': None,
@@ -494,9 +506,10 @@ class PrintRecorder:
             job['task'] = obs['task'] or job['task']
         elif obs['task'] and not job['task']:
             job['task'] = obs['task']
-        filaments = json.loads(job['filaments'])
+        filaments, feeds = json.loads(job['filaments']), json.loads(job['feeds'])
         if obs['state'] == 'RUNNING' and obs['percent'] is not None:
             filaments += [f for f in obs['filaments'] if f not in filaments]
+            feeds = self.filament.feed(feeds, obs)
         job.update(
             state='paused' if obs['state'] == 'PAUSE' else 'printing',
             percent=obs['percent'] if obs['percent'] is not None else job['percent'],
@@ -504,14 +517,15 @@ class PrintRecorder:
             layer=obs['layer'],
             layers=obs['layers'],
             filaments=json.dumps(filaments[:32]),
+            feeds=json.dumps(feeds),
             last_seen_at=iso(now),
         )
-        values = (job['name'], job['plate_number'], job['task'], job['state'], job['percent'], job['filaments'])
+        values = tuple(job[k] for k in ('name', 'plate_number', 'task', 'state', 'percent', 'filaments', 'feeds'))
         when, saved = self.written.get(job['id'], (0, None))
         if values != saved or now - when >= 60:
             self.written[job['id']] = (now, values)
             c.execute(
-                'UPDATE print_jobs SET name=?,plate_number=?,task=?,state=?,percent=?,remaining=?,layer=?,layers=?,filaments=?,last_seen_at=? WHERE id=?',
+                'UPDATE print_jobs SET name=?,plate_number=?,task=?,state=?,percent=?,remaining=?,layer=?,layers=?,filaments=?,feeds=?,last_seen_at=? WHERE id=?',
                 (
                     job['name'],
                     job['plate_number'],
@@ -522,6 +536,7 @@ class PrintRecorder:
                     job['layer'],
                     job['layers'],
                     job['filaments'],
+                    job['feeds'],
                     job['last_seen_at'],
                     job['id'],
                 ),
@@ -586,6 +601,7 @@ class PrintRecorder:
                     count_print(c, plate, job, iso(now), 'Printing' if stage == 'Printing' else 'Ready')
                 elif stage != 'Printing':
                     move_plate(c, plate, stage, iso(now))
+        low = self.filament.settle(c, job, iso(now))
         sync_model_log(c, job, iso(now))
         if result in ('success', 'failed'):
             minutes = (epoch(job['ended_at']) - epoch(job['started_at'])) / 60
@@ -595,6 +611,8 @@ class PrintRecorder:
                 if job['error']:
                     message += f' · error {job["error"]}'
             events.append(('finished' if result == 'success' else 'failed', job, message, ''))
+        for spool in low:
+            events.append(('low', spool, f'{spool["left_grams"]:.0f} g left', ''))
 
     def close_abandoned(self, now):
         """Prints on removed printers, or printers not heard from for days, end as unknown."""
@@ -648,6 +666,10 @@ class PrintRecorder:
                 w['alerted'][code] = now
 
     def announce(self, event, job, printer, message, url, now):
+        if event == 'low':
+            alert = {'event': event, 'title': job['label'] + ' is running low', 'message': message, 'url': url}
+            self.alerts.run(lambda: self.alerts.deliver(alert) if self.alerts.wants(event) else None)
+            return
         late = bool(job and job['ended_at'] and now - epoch(job['ended_at']) > OLD_NEWS)
         # A picture taken well after the end may show an empty plate, or someone's hand.
         fresh = not (job and job['ended_at']) or now - epoch(job['ended_at']) < 600
@@ -711,10 +733,17 @@ def register_print_history(app, db, data):
         app.extensions['alerts'],
         app.extensions['camera_hub'],
         folder,
+        app.extensions['filament'],
         first_part=app.extensions['plate_first_part'],
     )
     recorder.log = lambda message: app.logger.warning(message)
     app.extensions['print_recorder'] = recorder
+    filament = recorder.filament
+
+    def resync(c, id):
+        sync_model_log(c, stored(c, id), iso(time.time()))
+
+    app.extensions['resync_print_log'] = resync
 
     def stored(c, id):
         row = c.execute('SELECT * FROM print_jobs WHERE id=?', (id,)).fetchone()
@@ -749,6 +778,9 @@ def register_print_history(app, db, data):
                 'FROM print_jobs j WHERE ' + ' AND '.join(where),
                 args,
             ).fetchone()
+            used = filament.total_used(
+                c, 'u.job_id IN (SELECT j.id FROM print_jobs j WHERE ' + ' AND '.join(where) + ')', args
+            )
             result = request.args.get('result', '')
             if result:
                 if result not in END_STATES + ('open',):
@@ -764,17 +796,20 @@ def register_print_history(app, db, data):
                 + ' ORDER BY j.started_at DESC,j.id LIMIT ? OFFSET ?',
                 (*args, limit + 1, offset),
             ).fetchall()
+            usage = filament.usage_of(c, [r['id'] for r in rows[:limit]]) if rows else {}
+            currency = filament.settings(c)['currency']
         jobs = []
         for row in rows[:limit]:
             job = dict(row)
-            for key in ('task', 'log_id', 'last_seen_at', 'counted'):
+            for key in ('task', 'log_id', 'last_seen_at', 'counted', 'feeds', 'weighed'):
                 del job[key]
+            job['usage'] = usage[job['id']]
             job['filaments'] = json.loads(job['filaments'])
             job['approx'], job['photo'] = bool(job['approx']), bool(job['photo'])
             end = epoch(job['ended_at']) if job['ended_at'] else time.time()
             job['minutes'] = max(0, round((end - epoch(job['started_at'])) / 60))
             jobs.append(job)
-        summary = {**dict(totals), 'minutes': round(totals['minutes'])}
+        summary = {**dict(totals), 'minutes': round(totals['minutes']), **used, 'currency': currency}
         judged = summary['success'] + summary['failed']
         summary['success_rate'] = round(100 * summary['success'] / judged) if judged else None
         return jsonify(jobs=jobs, more=len(rows) > limit, summary=summary)

@@ -209,6 +209,27 @@ def register_projects(app, db, data, library, model, now):
             ).fetchall()
         return dict(rows[0]) if len(rows) == 1 and rows[0]['name'].lower().endswith('.3mf') else None
 
+    def plate_filaments(c, job):
+        """What the slicer worked out for the plate a print was, or [] unless it is clear which file that is."""
+        from print_history import plain_name
+
+        plate = c.execute('SELECT * FROM plates WHERE id=?', (job['plate_id'],)).fetchone()
+        number = job['plate_number'] or (plate['file_plate'] if plate else None)
+        f = plate_source(c, plate) if plate else None
+        if not f and job['model_id']:
+            files = c.execute(
+                "SELECT * FROM files WHERE model_id=? AND kind='model' AND lower(name) LIKE '%.3mf'", (job['model_id'],)
+            ).fetchall()
+            wanted = plain_name(job['name'], False)
+            files = [r for r in files if plain_name(r['name'], False) == wanted] or files
+            f = dict(files[0]) if len(files) == 1 else None
+        plates = plates_in(f) if f else []
+        if number is None and len(plates) == 1:
+            number = plates[0]['index']
+        return next((p['filaments'] for p in plates if p['index'] == number), [])
+
+    app.extensions['plate_filaments'] = plate_filaments
+
     def model_file(id):
         with db() as c:
             f = c.execute("SELECT * FROM files WHERE id=? AND kind='model'", (id,)).fetchone()

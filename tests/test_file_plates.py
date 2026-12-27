@@ -67,13 +67,38 @@ class ReadingTests(unittest.TestCase):
         self.path.write_bytes(three_mf(*args, **kwargs))
         return read_plates(self.path)
 
+    def test_filament_of_each_plate(self):
+        sliced = (
+            '<config><plate><metadata key="index" value="2"/>'
+            '<filament id="1" type="PLA" color="#f2f2f2FF" used_m="4.10" used_g="12.25"/>'
+            '<filament id="3" type="PETG" color="#112233" used_g="0"/>'
+            '<filament id="4" type="PETG" color="#112233" used_g="nan"/></plate>'
+            '<plate><metadata key="index" value="3"/><filament id="1" type="PLA" used_g="lots"/></plate></config>'
+        )
+        filaments = {p['index']: p['filaments'] for p in self.read(sliced=sliced)}
+        self.assertEqual(filaments, {1: [], 2: [{'material': 'PLA', 'color': '#F2F2F2', 'grams': 12.25}], 3: []})
+
     def test_names_times_and_pictures(self):
         self.assertEqual(
             self.read(),
             [
-                {'index': 1, 'title': 'Plate 1 – base', 'part': 'base', 'minutes': 60, 'picture': True},
-                {'index': 2, 'title': 'Plate 2 – Arms & clips', 'part': 'arm', 'minutes': None, 'picture': True},
-                {'index': 3, 'title': 'Plate 3', 'part': 'base', 'minutes': 2, 'picture': True},
+                {
+                    'index': 1,
+                    'title': 'Plate 1 – base',
+                    'part': 'base',
+                    'minutes': 60,
+                    'filaments': [],
+                    'picture': True,
+                },
+                {
+                    'index': 2,
+                    'title': 'Plate 2 – Arms & clips',
+                    'part': 'arm',
+                    'minutes': None,
+                    'filaments': [],
+                    'picture': True,
+                },
+                {'index': 3, 'title': 'Plate 3', 'part': 'base', 'minutes': 2, 'filaments': [], 'picture': True},
             ],
         )
 

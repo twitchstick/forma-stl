@@ -67,7 +67,7 @@ async function open(address) {
       has_ntfy_token: false,
       ntfy_server: 'https://ntfy.sh',
       ntfy_topic: '',
-      events: { finished: true, failed: true, paused: true, error: true },
+      events: { finished: true, failed: true, paused: true, error: true, low: true },
       photos: true,
       auto_board: true,
       last: {},
@@ -151,7 +151,16 @@ async function open(address) {
   page.more = true;
   page.jobs = [
     job('now', { state: 'printing', ended_at: null, percent: 42, remaining: 84, started_at: hoursAgo(1) }),
-    job('good', { model_id: 'm1', model_title: 'Desk <lamp>', photo: true, project_name: 'Desk', plate_title: 'Base' }),
+    job('good', {
+      usage: [
+        { id: 'u1', spool_id: 's1', name: 'PLA <i>Ash</i>', color: '#161616', grams: 42.4, cost: 0.85, approx: false },
+      ],
+      model_id: 'm1',
+      model_title: 'Desk <lamp>',
+      photo: true,
+      project_name: 'Desk',
+      plate_title: 'Base',
+    }),
     job('bad', {
       state: 'failed',
       percent: 20,
@@ -169,7 +178,7 @@ async function open(address) {
   const [now, good, bad] = $$('.job-row').map((r) => r.textContent);
   assert.match(now, /Printing.*42% · 1h 24m left/);
   assert.match(good, /Finished.*Shelf <P1S> · 2h · started/);
-  assert.match(good, /PLA <b>Matte<\/b>Desk · BaseDesk <lamp>/);
+  assert.match(good, /PLA <i>Ash<\/i> · 42 gDesk · BaseDesk <lamp>/);
   assert.match(bad, /Failed.*about 2h.*stopped at 20%.*Lifted <i>corner<\/i>/);
   assert.equal($('.job-row b, .job-notes i'), null);
   assert.equal($('.job-picture img').getAttribute('src'), '/api/print-jobs/good/photo');
@@ -226,7 +235,7 @@ async function open(address) {
   await settle();
   const saved = page.last('PATCH', /alerts$/).body;
   assert.equal(saved.discord_url, SECRET);
-  assert.deepEqual(saved.events, { finished: true, failed: true, paused: false, error: true });
+  assert.deepEqual(saved.events, { finished: true, failed: true, paused: false, error: true, low: true });
   assert.equal($('#alerts-message').textContent, 'Phone: test sent. Discord: Discord refused the alert (error 404).');
   assert.equal(alerts.elements.discord_url.value, '');
   assert.equal($('#discord-saved').hidden, false);

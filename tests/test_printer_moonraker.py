@@ -467,6 +467,37 @@ class U1Case(RecorderCase):
         self.assertEqual([f['color'] for f in job['filaments']], ['#F1EEE8', '#2E6F62', '#E08A62'])
         self.assertEqual([a['event'] for a, _ in self.sent], ['finished'])
 
+    def test_filament_comes_off_the_spool_on_each_toolhead(self):
+        id = self.add_u1()
+        self.tell(id, state='standby', filename='')
+        ids = []
+        for head in (0, 2):
+            body = {'material': 'PLA', 'net_grams': 1000, 'printer_id': id, 'slot': f'0:{head}'}
+            ids += self.c.post('/api/spools', json=body, headers=self.h).json['ids']
+        self.look()
+        conn = self.monitor.connections[id]
+        # The file's first filament is printed by toolhead 3, its third by toolhead 1.
+        task = {**U1_STATUS['print_task_config'], 'extruder_map_table': [2, 1, 0, 3] + [0] * 28}
+        for percent, state in ((0.1, 'printing'), (0.5, 'printing'), (0.5, 'cancelled')):
+            stats = {'state': state, 'filename': 'Vase.gcode', 'total_duration': 900.0, 'print_duration': 800.0}
+            conn.take(u1(print_stats=stats, virtual_sdcard={'progress': percent}, print_task_config=task))
+            conn.details = {'filament_weight': [30.004, 0.0, 12.5]}
+            self.look()
+        for _ in range(4):
+            self.look()
+        left = {s['id']: s['left_grams'] for s in self.c.get('/api/filament').json['spools']}
+        self.assertEqual([left[i] for i in ids], [993.8, 985])
+        self.assertEqual([u['grams'] for u in self.jobs()[0]['usage']], [15, 6.25])
+
+    def test_weights_that_make_no_sense_are_left_out(self):
+        self.assertIsNone(pm.grams_per_head({}, {}))
+        self.assertIsNone(pm.grams_per_head({}, {'filament_weight': 'heavy'}))
+        self.assertEqual(pm.grams_per_head({}, {'filament_weight': [5, None, -2, 'nan']}), {'0:0': 5})
+        table = {'print_task_config': {'extruder_map_table': [9]}}
+        self.assertIsNone(pm.grams_per_head(table, {'filament_weight': [5]}))
+        table = {'print_task_config': {'extruder_map_table': [1, 1]}}
+        self.assertEqual(pm.grams_per_head(table, {'filament_weight': [5, 2.5]}), {'0:1': 7.5})
+
     def test_cancelled_and_failed(self):
         id = self.add_u1()
         self.print_file(id, 'Vase.gcode', 'cancelled')

@@ -207,7 +207,7 @@ function showMoreCards() {
 }
 // The library redraws in the background; it names the tab only when it is what's on screen.
 function libraryTitle() {
-  const elsewhere = ['viewing-board', 'viewing-printers', 'viewing-history'].some((c) =>
+  const elsewhere = ['viewing-board', 'viewing-printers', 'viewing-history', 'viewing-filament'].some((c) =>
     document.body.classList.contains(c)
   );
   if (!modelPageId && !elsewhere) document.title = ($('#page-title').textContent || 'Library') + ' · Forma';

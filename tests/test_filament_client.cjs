@@ -1,0 +1,273 @@
+// The Filament page: loaded slots, spools, prints to fill in, and correcting a print from its history.
+const fs = require('node:fs'),
+  path = require('node:path'),
+  assert = require('node:assert/strict'),
+  { JSDOM, VirtualConsole } = require('jsdom');
+const root = path.resolve(__dirname, '..');
+const response = (value, status = 200) => ({ ok: status < 400, status, json: async () => value });
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const spool = (id, more) => ({
+  id,
+  material: 'PLA',
+  brand: 'Bambu <Lab>',
+  name: 'Ash',
+  color: '#161616',
+  net_grams: 1000,
+  left_grams: 640.25,
+  price: null,
+  low_grams: null,
+  notes: '',
+  printer_id: null,
+  slot: '',
+  finished_at: null,
+  label: 'Bambu <Lab> PLA ' + id,
+  low: false,
+  ...more,
+});
+const slot = (key, label, more) => ({
+  slot: key,
+  label,
+  material: 'PLA',
+  name: 'PLA Matte',
+  color: '#161616',
+  remaining: 35,
+  empty: false,
+  net_grams: 1000,
+  ...more,
+});
+const job = {
+  id: 'j1',
+  name: 'Lamp <b>',
+  printer_name: 'P1S',
+  state: 'success',
+  percent: 100,
+  ended_at: '2026-12-27T10:00:00+00:00',
+  filaments: [{ name: 'PLA Matte', color: '#161616' }],
+  usage: [],
+};
+
+async function open(address, data) {
+  const errors = [],
+    requests = [],
+    vc = new VirtualConsole();
+  vc.on('jsdomError', (e) => errors.push(e.message));
+  const dom = new JSDOM(fs.readFileSync(path.join(root, 'static/index.html'), 'utf8'), {
+    url: 'http://forma.test' + address,
+    runScripts: 'outside-only',
+    virtualConsole: vc,
+  });
+  const w = dom.window;
+  w.matchMedia = () => ({ matches: false, addEventListener() {} });
+  w.scrollTo = () => {};
+  w.confirm = () => true;
+  w.HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  w.HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+  w.fetch = async (url, opt = {}) => {
+    const method = opt.method || 'GET',
+      body = typeof opt.body === 'string' ? JSON.parse(opt.body) : null;
+    requests.push({ url, method, body });
+    if (method !== 'GET') {
+      if (body?.material === 'bad') return response({ error: 'Enter the material.' }, 400);
+      return response({ ok: true });
+    }
+    if (url === '/api/filament') return response(data);
+    if (/^\/api\/spools\/.*\/usage$/.test(url))
+      return response({
+        usage: [
+          { grams: 42.5, cost: 0.85, approx: true, source: 'file', created_at: job.ended_at, print_name: 'Vase <i>' },
+          { grams: -60, cost: null, approx: false, source: 'adjust', created_at: job.ended_at, print_name: null },
+        ],
+      });
+    if (url === '/api/watch') return response({ pending: 0, enabled: true, interval: 900 });
+    if (url === '/api/printers/status') return response({ printers: [], poll_seconds: 3 });
+    if (url.startsWith('/api/print-jobs?'))
+      return response({
+        jobs: [{ ...job, started_at: job.ended_at, minutes: 5 }],
+        more: false,
+        summary: {
+          prints: 1,
+          success: 1,
+          failed: 0,
+          minutes: 5,
+          success_rate: 100,
+          grams: 1240,
+          cost: 12.5,
+          currency: 'EUR',
+        },
+      });
+    return response([]);
+  };
+  w.eval(
+    ['app.js', 'catalog.js', 'projects.js', 'printers.js', 'history.js', 'filament.js']
+      .map((f) => fs.readFileSync(path.join(root, 'static', f), 'utf8'))
+      .join('\n;\n')
+  );
+  await settle();
+  return {
+    w,
+    errors,
+    $: (s) => w.document.querySelector(s),
+    $$: (s) => [...w.document.querySelectorAll(s)],
+    last: (method, pattern) => requests.filter((r) => r.method === method && pattern.test(r.url)).pop(),
+    submit: async (s) => {
+      const form = w.document.querySelector(s);
+      form.dispatchEvent(new w.SubmitEvent('submit', { bubbles: true, cancelable: true }));
+      await settle();
+    },
+    change: async (el, value) => {
+      el.value = value;
+      el.dispatchEvent(new w.Event('change', { bubbles: true }));
+      await settle();
+    },
+  };
+}
+const base = {
+  settings: { low_grams: 150, currency: 'USD', currencies: ['USD', 'EUR'] },
+  recent: { days: 30, grams: 480, cost: 9.6 },
+};
+
+(async () => {
+  const page = await open('/filament', {
+    ...base,
+    spools: [
+      spool('one', { printer_id: 'p1', slot: '0:1' }),
+      spool('two', { material: 'PETG', left_grams: 90, low: true, price: 25 }),
+      spool('gone', { finished_at: job.ended_at, left_grams: 0 }),
+    ],
+    printers: [
+      {
+        id: 'p1',
+        name: 'P1S',
+        slots: [
+          slot('0:0', 'AMS A · Slot 1', { material: 'PETG', name: 'PETG <HF>', remaining: null }),
+          slot('0:1', 'AMS A · Slot 2'),
+          slot('0:2', 'AMS A · Slot 3', { empty: true, material: '', name: '', color: '', remaining: null }),
+        ],
+      },
+    ],
+    attention: [job],
+  });
+  const { $, $$, w } = page;
+
+  // ---------- The page ----------
+  assert.equal($('#filament').hidden, false);
+  assert.equal(w.document.title, 'Filament · Forma');
+  assert.match(
+    $('#filament-summary').textContent,
+    /Spools2Filament left730 gRunning low1Used, 30 days480 gCost, 30 days\$9\.60/
+  );
+  assert.equal($$('.spool-card').length, 2);
+  assert.match($('#spool-grid').textContent, /Bambu <Lab> PLA one640 g of 1 kgP1S · AMS A · Slot 2/);
+  assert.match($('#spool-grid').textContent, /PLA twoLow90 g of 1 kgOn the shelf · \$25\.00/);
+  assert.equal($('#filament b, #filament lab, #filament hf'), null);
+  await page.change($('#spool-show'), 'finished');
+  assert.match($('#spool-grid').textContent, /PLA gone.*Used up/);
+  await page.change($('#spool-show'), '');
+  $('#spool-search').value = 'petg';
+  $('#spool-search').dispatchEvent(new w.Event('input'));
+  assert.equal($$('.spool-card').length, 1);
+  $('#spool-search').value = '';
+
+  // ---------- What is loaded ----------
+  const selects = $$('[data-slot]');
+  assert.deepEqual(
+    selects.map((s) => s.value),
+    ['', 'one']
+  ); // An empty slot has nothing to choose.
+  assert.match(selects[0].options[2].textContent, /two/); // Same material first.
+  await page.change(selects[0], 'two');
+  assert.deepEqual(page.last('PATCH', /spools\/two$/).body, { printer_id: 'p1', slot: '0:0' });
+  await page.change($$('[data-slot]')[1], '');
+  assert.deepEqual(page.last('PATCH', /spools\/one$/).body, { printer_id: null, slot: '' });
+  await page.change($$('[data-slot]')[1], 'new');
+  const f = $('#spool-form').elements;
+  assert.equal($('#spool-dialog').open, true);
+  assert.deepEqual(
+    [f.material.value, f.name.value, f.color.value, f.left_grams.value, f.place.value],
+    ['PLA', 'PLA Matte', '#161616', '350', 'p1|0:1']
+  );
+  f.price.value = '19.99';
+  await page.submit('#spool-form');
+  const added = page.last('POST', /spools$/).body;
+  assert.deepEqual(
+    [added.left_grams, added.price, added.slot, added.copies, added.low_grams],
+    [350, 19.99, '0:1', 1, null]
+  );
+
+  // ---------- One spool ----------
+  $('[data-spool="one"]').click();
+  await settle();
+  assert.equal($('#spool-heading').textContent, 'Bambu <Lab> PLA one');
+  assert.match($('#spool-usage-list').textContent, /Vase <i>.*about 43 g · \$0\.85Weight corrected.*\+60 g/);
+  f.notes.value = 'Dry box';
+  await page.submit('#spool-form');
+  assert.equal('left_grams' in page.last('PATCH', /spools\/one$/).body, false); // Not weighed, so not corrected.
+  $('[data-spool="one"]').click();
+  f.left_grams.value = '600';
+  f.material.value = 'bad';
+  await page.submit('#spool-form');
+  assert.equal($('#spool-form-message').textContent, 'Enter the material.');
+  assert.equal(page.last('PATCH', /spools\/one$/).body.left_grams, 600);
+  $('#finish-spool').click();
+  await settle();
+  assert.deepEqual(page.last('PATCH', /spools\/one$/).body, { finished: true });
+
+  // ---------- Prints to fill in ----------
+  assert.match($('#filament-attention').textContent, /Lamp <b>P1S · Finished · PLA MatteAmount not known/);
+  $('[data-usage="j1"]').click();
+  await settle();
+  assert.equal($$('.usage-row').length, 1);
+  $('.usage-row select').value = 'one';
+  await page.submit('#usage-form');
+  assert.equal($('#usage-message').textContent, 'Enter the grams for each spool.');
+  $('.usage-row input').value = '12.5';
+  $('#usage-add').click(); // An empty extra row is ignored.
+  await page.submit('#usage-form');
+  assert.deepEqual(page.last('PUT', /print-jobs\/j1\/filament$/).body, {
+    items: [{ id: null, spool_id: 'one', grams: 12.5 }],
+  });
+  assert.equal($('#usage-dialog').open, false);
+  $('[data-skip="j1"]').click();
+  await settle();
+  assert.deepEqual(page.last('PUT', /filament$/).body, { skip: true });
+
+  $('#filament-settings').click();
+  $('#filament-settings-form').elements.currency.value = 'EUR';
+  await page.submit('#filament-settings-form');
+  assert.deepEqual(page.last('PATCH', /filament\/settings$/).body, { low_grams: 150, currency: 'EUR' });
+
+  // ---------- From the history ----------
+  $('#history-nav').click();
+  await settle();
+  assert.equal($('#filament').hidden, true);
+  assert.equal(w.location.pathname, '/history');
+  assert.match($('#history-summary').textContent, /Filament1\.24 kgFilament cost€12\.50/);
+  $('[data-job="j1"]').click();
+  $('#job-usage').click();
+  await settle();
+  assert.deepEqual([$('#job-dialog').open, $('#usage-dialog').open], [false, true]);
+  $('#usage-dialog').close();
+  $('#filament-nav').click();
+  await settle();
+  $('#projects-button').click();
+  await settle();
+  assert.equal($('#filament').hidden, true);
+  assert.deepEqual(page.errors, []);
+  w.close();
+
+  const empty = await open('/filament', { ...base, spools: [], printers: [], attention: [] });
+  assert.equal(empty.$('#filament-empty').hidden, false);
+  assert.equal(empty.$('#spool-shelf').hidden && empty.$('#filament-loaded').hidden, true);
+  empty.$('#filament-first').click();
+  assert.equal(empty.$('#spool-place-row').hidden, true);
+  assert.deepEqual(empty.errors, []);
+  empty.w.close();
+  console.log('Filament client tests passed');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

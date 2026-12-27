@@ -41,11 +41,14 @@ def register_printer_live(app, db):
     @app.get('/api/printers/status')
     def all_printer_status():
         # Polled by the browser every few seconds; each call is quick and holds no thread.
-        return jsonify(printers=monitor.all(), now=now_iso(), poll_seconds=POLL_SECONDS)
+        return jsonify(
+            printers=app.extensions['filament'].decorate(monitor.all()), now=now_iso(), poll_seconds=POLL_SECONDS
+        )
 
     @app.get('/api/printers/<id>/status')
     def printer_status(id):
-        return jsonify(printer=monitor.status(printer_row(id)), now=now_iso(), poll_seconds=POLL_SECONDS)
+        [printer] = app.extensions['filament'].decorate([monitor.status(printer_row(id))])
+        return jsonify(printer=printer, now=now_iso(), poll_seconds=POLL_SECONDS)
 
     @app.post('/api/printers/test')
     def printer_test():

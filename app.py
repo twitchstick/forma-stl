@@ -32,6 +32,7 @@ from printers_live import register_printer_live
 from alerts import register_alerts
 from print_history import PHOTO_FOLDER, register_print_history
 from slicers import register_slicers
+from spools import register_filament
 from account import Account
 from source_import import SourceImports
 from collection_schedule import CollectionSchedules
@@ -526,6 +527,7 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
     app.extensions['printer_monitor'] = PrinterMonitor(db)
     register_printer_live(app, db)
     register_alerts(app, db)
+    register_filament(app, db)
     register_print_history(app, db, data)
 
     @app.get('/api/watch')

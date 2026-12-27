@@ -43,10 +43,16 @@ def _plate_copies(c):
     add_columns(c, 'print_jobs', {'counted': 'INTEGER NOT NULL DEFAULT 0'})
 
 
+def _filament(c):
+    # What fed each recorded print, and whether its filament was subtracted. Older prints are left alone.
+    add_columns(c, 'print_jobs', {'feeds': "TEXT NOT NULL DEFAULT '{}'", 'weighed': 'INTEGER NOT NULL DEFAULT 1'})
+
+
 MIGRATIONS = [
     (1, 'Baseline schema', _baseline),
     (2, 'Plate numbers on project plates and recorded prints', _plate_numbers),
     (3, 'Copies to print of each plate', _plate_copies),
+    (4, 'Filament used by recorded prints', _filament),
 ]
 LATEST = MIGRATIONS[-1][0]
 

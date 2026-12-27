@@ -364,6 +364,24 @@ def printing_plate(p):
     return number if number and 1 <= number <= 999 else None
 
 
+def spool_tags(p):
+    """{(unit, tray): (tag, grams on a full spool)} for spools with a Bambu Lab tag."""
+    tags = {}
+    trays = [
+        (integer(unit.get('id')), t)
+        for unit in as_list(as_dict(p.get('ams')).get('ams'))
+        if isinstance(unit, dict)
+        for t in as_list(unit.get('tray'))
+    ]
+    for unit_id, t in [*trays, ('external', {**as_dict(p.get('vt_tray')), 'id': 254})]:
+        # Both sides of a spool have a tag of their own, but share this number.
+        tag = t.get('tray_uuid') if isinstance(t, dict) else None
+        if isinstance(tag, str) and re.fullmatch(r'[0-9A-Fa-f]{16,64}', tag) and tag.strip('0'):
+            grams = integer(t.get('tray_weight'))
+            tags[(unit_id, integer(t.get('id')))] = (tag.upper(), grams if grams and 0 < grams <= 20_000 else None)
+    return tags
+
+
 def feeding_trays(p, device):
     """Like active_trays, but on a dual-nozzle printer only the nozzle in use counts."""
     extruder = as_dict(device.get('extruder'))
@@ -762,6 +780,8 @@ class BambuConnection:
                 'started': integer(p.get('gcode_start_time')),
                 'plate': printing_plate(p),
                 'feeding': feeding_trays(p, device),
+                'tags': spool_tags(p),
+                'plan': None,  # These printers do not say how much a print will use.
                 'print_error': self.last_print_error,
                 'end': self.last_end,
             }

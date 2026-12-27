@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from flask import jsonify, request
 
-EVENTS = ('finished', 'failed', 'paused', 'error')
+EVENTS = ('finished', 'failed', 'paused', 'error', 'low')
 DISCORD_HOSTS = ('discord.com', 'discordapp.com', 'ptb.discord.com', 'canary.discord.com')
 DISCORD_PATH = re.compile(r'^/api/(v\d{1,2}/)?webhooks/\d{5,30}/[A-Za-z0-9_-]{10,200}$')
 TOPIC = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
@@ -34,8 +34,22 @@ DEFAULTS = {
 }
 TIMEOUT = 15
 RETRY_DELAYS = (5, 30)
-COLORS = {'finished': 0x4F9D5D, 'failed': 0xD9583B, 'paused': 0xE09A2C, 'error': 0xD9583B, 'test': 0x3D86C9}
-TAGS = {'finished': 'white_check_mark', 'failed': 'x', 'paused': 'warning', 'error': 'warning', 'test': 'bell'}
+COLORS = {
+    'finished': 0x4F9D5D,
+    'failed': 0xD9583B,
+    'paused': 0xE09A2C,
+    'error': 0xD9583B,
+    'low': 0xE09A2C,
+    'test': 0x3D86C9,
+}
+TAGS = {
+    'finished': 'white_check_mark',
+    'failed': 'x',
+    'paused': 'warning',
+    'error': 'warning',
+    'low': 'thread',
+    'test': 'bell',
+}
 
 
 class AlertError(Exception):

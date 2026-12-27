@@ -23,6 +23,7 @@ A personal, self-hosted STL library for Unraid with dark, light and system appea
 - **Printers**: read-only live status for Bambu Lab printers and the Snapmaker U1 on your network: a dashboard of every printer and a live page per printer (`/printers/<id>`) with the camera, job progress, temperatures, fans, AMS filament and HMS alerts. Forma never sends commands to a printer.
 - **Projects**: add a 3MF and Forma lists every plate in it with its picture and print time. Tick plates off as you print them, or let a connected printer do it, and see at a glance what is left.
 - **Print history and alerts**: every print on a connected printer is recorded with its result, time, filament and a last camera picture, ticks off its plate in your projects, and can alert your phone (ntfy) or Discord.
+- **Filament**: a list of your spools with what is left on each. Finished prints come off the right spool, with the cost, and Forma warns you when one runs low.
 - Account settings with password changes, profile pictures, display names and browser session management. Core catalog features need no cloud account or API key.
 
 **Website imports are best effort.** Some model sites block automated requests or require sign-in. In that case, save the source URL and enter the title and photo manually. Link imports do not download STL files, bypass access controls, or synchronize accounts. Upload files you have downloaded yourself. STL files generally do not contain product photos; Forma keeps images from source pages, uploads, or neighboring files in your model folder.
@@ -244,7 +245,7 @@ Turn on **Show live status** and use **Test connection** to check it: it reports
 **Connect a Snapmaker U1.** In **Settings → My printers**, edit the printer, choose **Snapmaker U1** under **Live status**, and enter its **IP address** from the network settings on its screen. That is normally all: the U1 answers devices on the home network without a password. If you have changed that, also enter the **API key** of its Moonraker service. Then use **Test connection**.
 
 - Forma asks the U1's own Moonraker service for its status every three seconds, over plain HTTP on port 7125 or, if that is closed, port 80. An API key therefore crosses your network unencrypted; it is stored and protected like an access code.
-- The page shows all four toolheads with their temperature, nozzle and filament, the bed and chamber temperatures, layer, time left, fans, chamber light, and the printer's own error messages. The U1 does not measure how much filament is left.
+- The page shows all four toolheads with their temperature, nozzle and filament, the bed and chamber temperatures, layer, time left, fans, chamber light, and the printer's own error messages. The U1 does not measure how much filament is left; Forma shows what it has worked out itself for spools you keep under **Filament**.
 - **Camera.** Community firmware with a camera snapshot is used as it is. The factory firmware only refreshes its picture after being asked, so while someone is watching Forma asks every ten seconds. Expect single pictures, not smooth video.
 - **Which plate is printing.** The U1 does not report plate numbers. Forma reads the number from file names such as `lamp_plate_2.gcode`. Snapmaker Orca usually names a file after the first part on the plate instead, so Forma also looks for the one plate in your projects that starts with that part. If two plates of a file start with the same part, or the part has a name such as *Body 1*, nothing is ticked; add `_plate_2` to the name when you send the print, or tick the plate yourself.
 - This was built from Snapmaker's published source code and tested against a stand-in, not yet on a real U1.
@@ -261,7 +262,7 @@ For a screenshot or development preview without printers, start Forma with `FORM
 
 - **Results.** *Finished*, *Failed* and *Cancelled* come from the printer. *Unknown* means the print ended while Forma was not running or could not reach the printer. The success rate counts only finished and failed prints. A printer reports "finished" even for a messy print, so correct those by hand; a plate the print had ticked off is then counted as not printed.
 - **"About" times.** Forma marks a time as approximate when it did not see the start or the end.
-- **Filament** lists the AMS or external spools that fed the print. Weights are not recorded.
+- **Filament** lists what fed the print, with grams and cost when they are known (see [Filament](#filament)).
 - **Pictures** are saved in `/data/print-photos` for the latest 1,000 prints and are included in the full backup.
 - **Not recorded:** prints that both started and ended while Forma was off, and the printer's own calibration runs.
 
@@ -274,7 +275,25 @@ Prints started from MakerWorld are often named after the print profile instead o
 - **Phone, through [ntfy](https://ntfy.sh)**: install the ntfy app, press **Create one** for a hard-to-guess topic, and subscribe to that topic in the app. On the public ntfy.sh server anyone who knows the topic can read the alerts, and photos stay there for a few hours. Your own ntfy server, with an optional access token, also works.
 - **Discord**: paste a channel's webhook address.
 
-Choose which events to send: finished, failed, paused, or a serious printer problem. Cancelling a print yourself sends nothing. Alerts contain the printer's name, the print's name, times, error codes and, unless you turn it off, a camera photo. Nothing is sent anywhere until you add a destination. The Discord address and ntfy token are write-only like the printer access codes: the app never shows them again, but the full backup contains them.
+Choose which events to send: finished, failed, paused, a serious printer problem, or a spool that runs low. Cancelling a print yourself sends nothing. Alerts contain the printer's name, the print's name, times, error codes and, unless you turn it off, a camera photo. Nothing is sent anywhere until you add a destination. The Discord address and ntfy token are write-only like the printer access codes: the app never shows them again, but the full backup contains them.
+
+## Filament
+
+Open **Filament** in the sidebar (`/filament`) and add your spools: material, brand, color, how much is left and, if you like, the price. Under **Loaded now**, choose which spool is in each AMS slot or toolhead, or use **Add as a new spool** to start from what the printer reports. When a recorded print ends, Forma takes what it used off those spools.
+
+**Where the grams come from**, best first:
+
+- **Snapmaker U1:** the slicer's figure for each toolhead, which the printer reports with the file.
+- **A sliced 3MF in your library:** the slicer's figures for the plate that was printed. If you change settings in the slicer before printing, the real amount differs from the file in Forma. Save the sliced project back to Forma to keep them the same.
+- **The printer's own measurement:** Bambu Lab printers report spools that have a Bambu tag in whole percents. This is only used when there is no file, and is rounded to about 10 g on a 1 kg spool.
+
+If none of these is available, or it is unclear which spool a print used, Forma subtracts nothing and lists the print under **Prints to fill in**. Enter the grams your slicer showed, or skip it. A failed or cancelled print counts for the share that was printed, marked *about*. To correct any print, open it in **Print history** and use **Correct the filament used**.
+
+- **Swapping spools.** Bambu Lab spools with a tag are recognized and followed from slot to slot and printer to printer, once you have told Forma where each one is the first time. Other spools are recognized only by the material and color set on the printer: when those change, Forma takes the old spool out of the slot and asks which one is there. If you swap in a spool with the same material and color, choose it yourself.
+- **Weighing.** To correct what is left, weigh the spool, subtract the weight of an empty one, and enter it under **Left now**.
+- **Low spools.** The limit is 150 g unless you change it under **Settings** on the Filament page or for one spool. The warning is sent once, when a print takes a spool below its limit.
+- **Costs** use each spool's price. Adding or changing a price updates the prints that used that spool.
+- Removing a print from the history does not put its filament back, and removing a spool keeps the amounts in the history. Everything is in the full backup, but not in the JSON catalog export.
 
 ## Account and profile
 

@@ -57,7 +57,7 @@ OBJECTS = {
     'gcode_move': 'speed_factor',
     'machine_state_manager': 'main_state,action_code',
     'print_task_config': 'filament_vendor,filament_type,filament_sub_type,filament_color_rgba,'
-    'filament_exist,extruders_used',
+    'filament_exist,extruders_used,extruder_map_table',
     'exception_manager': 'exceptions',
 }
 STATUS_PATH = '/printer/objects/query?' + '&'.join(quote(name) + '=' + fields for name, fields in OBJECTS.items())
@@ -386,6 +386,22 @@ def used_heads(status):
     return heads or ([] if head is None else [head])
 
 
+def grams_per_head(status, details):
+    """{slot: grams} the sliced file needs from each toolhead, or None when the file does not say."""
+    weights = [exact(w) for w in as_list(details.get('filament_weight'))]
+    # The slicer's filament 1 may be printed by any toolhead; the printer keeps the table.
+    table = as_list(as_dict(status.get('print_task_config')).get('extruder_map_table'))
+    plan = {}
+    for n, grams in enumerate(weights):
+        if not grams or not 0 < grams <= 20_000:
+            continue
+        head = integer(at(table, n)) if table else n
+        if head is None or not 0 <= head < len(TOOLHEADS):
+            return None
+        plan[f'0:{head}'] = plan.get(f'0:{head}', 0) + grams
+    return plan or None
+
+
 def filament(status):
     """The four spools as one unit of slots, or [] when the printer does not list them."""
     config = as_dict(status.get('print_task_config'))
@@ -698,6 +714,8 @@ class MoonrakerConnection:
                 'started': self.started,
                 'plate': plate_number(file_of(self.status)),
                 'feeding': {(0, head) for head in used_heads(self.status)},
+                'tags': {},
+                'plan': grams_per_head(self.status, self.details),
                 'print_error': self.last_print_error,
                 'end': self.last_end,
             }

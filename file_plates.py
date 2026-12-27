@@ -14,6 +14,8 @@ from xml.etree import ElementTree
 MAX_MINUTES = 20000
 MAX_ZIP_ENTRIES = 5000  # The same entry bound model analysis uses.
 MAX_FILE_PLATES = 200
+MAX_FILAMENTS = 32
+MAX_FILAMENT_GRAMS = 20_000
 SLICE_INFO = 'metadata/slice_info.config'
 MAX_SLICE_INFO = 2 * 1024 * 1024
 MODEL_SETTINGS = 'metadata/model_settings.config'
@@ -77,6 +79,24 @@ def slice_times(root):
     return plates
 
 
+def slice_filaments(root):
+    """{plate number: [{material, color, grams}]} for the plates that were sliced."""
+    plates = {}
+    for n, plate in enumerate(root.iter('plate'), 1):
+        found = []
+        try:
+            index = int(metadata(plate).get('index') or n)
+            for f in plate.findall('filament')[:MAX_FILAMENTS]:
+                grams = float(f.get('used_g') or 0)
+                if math.isfinite(grams) and 0 < grams <= MAX_FILAMENT_GRAMS:
+                    color = str(f.get('color') or '')[:7].upper()
+                    found.append({'material': str(f.get('type') or '')[:40], 'color': color, 'grams': grams})
+        except ValueError:
+            continue
+        plates[index] = found
+    return plates
+
+
 def slice_plates(path):
     """Plates with a print time as [{index, minutes}], or [] when unsliced or unreadable."""
     try:
@@ -116,12 +136,12 @@ def named_plates(root):
 
 
 def file_plates(path):
-    """Every plate in a 3MF as [{index, title, part, minutes, picture}], in order. [] when there are none to read."""
+    """Every plate in a 3MF as [{index, title, part, minutes, filaments, picture}], in order. [] when there are none."""
     try:
         with zipfile.ZipFile(path) as z:
             entries = entries_of(z)
             pictures = {int(m[1]) for m in map(PICTURE.match, entries) if m}
-            titles, times = {}, {}
+            titles, times, filaments = {}, {}, {}
             if MODEL_SETTINGS in entries:
                 try:
                     titles = named_plates(read_config(z, entries[MODEL_SETTINGS], MAX_MODEL_SETTINGS))
@@ -131,6 +151,7 @@ def file_plates(path):
                 try:
                     root = read_config(z, entries[SLICE_INFO], MAX_SLICE_INFO)
                     times = {p['index']: p['minutes'] for p in slice_times(root)}
+                    filaments = slice_filaments(root)
                 except UNREADABLE:
                     pass
     except UNREADABLE:
@@ -142,6 +163,7 @@ def file_plates(path):
             'title': titles[n][0][:200] if n in titles else f'Plate {n}',
             'part': titles[n][1] if n in titles else '',
             'minutes': times.get(n),
+            'filaments': filaments.get(n, []),
             'picture': n in pictures,
         }
         for n in numbers

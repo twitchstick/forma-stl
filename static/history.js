@@ -21,6 +21,7 @@ function openHistory({ push = true } = {}) {
   if (modelPageId) leaveModelPage({ replace: true });
   closeBoard();
   closePrinters();
+  if (typeof closeFilament === 'function') closeFilament();
   document.body.classList.add('viewing-history');
   $('#history').hidden = false;
   $('#history-nav').classList.add('active');
@@ -111,11 +112,14 @@ function jobDay(iso) {
   return date.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year });
 }
 const clockTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const showGrams = (n) => (n >= 1000 ? (n / 1000).toFixed(2).replace(/\.?0+$/, '') + ' kg' : n < 10 ? Number(n.toFixed(1)) + ' g' : Math.round(n) + ' g');
+const showMoney = (n, currency) => new Intl.NumberFormat([], { style: 'currency', currency: currency || 'USD' }).format(n);
 function filamentList(job) {
-  return (job.filaments || [])
+  // What it used, once that is known; until then what fed it.
+  return (job.usage?.length ? job.usage : job.filaments || [])
     .map(
       (f) =>
-        `<span class="job-filament"><i${f.color ? ` data-swatch="${escapeHTML(f.color)}"` : ''}></i>${escapeHTML(f.name || 'Filament')}</span>`
+        `<span class="job-filament"><i${f.color ? ` data-swatch="${escapeHTML(f.color)}"` : ''}></i>${escapeHTML(f.name || 'Filament')}${f.grams ? ` · ${f.approx ? 'about ' : ''}${showGrams(f.grams)}` : ''}</span>`
     )
     .join('');
 }
@@ -156,6 +160,8 @@ function renderHistory(summary) {
     ['Success rate', summary.success_rate == null ? '—' : summary.success_rate + '%'],
     ['Print time', liveDuration(summary.minutes) || '0m'],
   ];
+  if (summary.grams) tiles.push(['Filament', showGrams(summary.grams)]);
+  if (summary.cost != null) tiles.push(['Filament cost', showMoney(summary.cost, summary.currency)]);
   $('#history-summary').innerHTML = tiles
     .map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHTML(String(v))}</dd></div>`)
     .join('');
@@ -229,7 +235,7 @@ function openJob(job) {
     .map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`)
     .join('');
   paintLive($('#job-facts'));
-  $('#job-result-row').hidden = running;
+  $('#job-result-row').hidden = $('#job-usage').hidden = running;
   form.elements.state.disabled = running;
   if (!running) form.elements.state.value = job.state;
   form.elements.notes.value = job.notes || '';
@@ -252,6 +258,10 @@ $('#job-form').onsubmit = async (e) => {
     $('#job-message').textContent = error.message;
   }
 };
+$('#job-usage').onclick = () => {
+  $('#job-dialog').close();
+  openUsage(editingJob);
+};
 $('#delete-job').onclick = async () => {
   if (!confirm('Remove this print and its photo from your history? This can’t be undone.')) return;
   try {
@@ -264,7 +274,7 @@ $('#delete-job').onclick = async () => {
 };
 
 // ---------- Alerts ----------
-const ALERT_EVENTS = ['finished', 'failed', 'paused', 'error'];
+const ALERT_EVENTS = ['finished', 'failed', 'paused', 'error', 'low'];
 const alertService = (key) => (key === 'discord' ? 'Discord' : 'Phone');
 function showAlertSettings(s) {
   const form = $('#alerts-form'),

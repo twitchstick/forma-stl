@@ -224,6 +224,7 @@ class RecordingTests(RecorderCase):
             self.alerts,
             self.recorder.cameras,
             self.recorder.folder,
+            self.recorder.filament,
             self.recorder.clock,
         )
         self.recorder = fresh
