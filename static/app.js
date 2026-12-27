@@ -1076,7 +1076,14 @@ $('#scan-duplicates').onclick = async () => {
 $('#duplicates-dialog').addEventListener('close', () => clearTimeout(duplicatePoll));
 setInterval(refreshWatchStatus, 30000);
 
-refresh().then(route);
+// The model page is put together by several scripts. When the library arrives before the last of them
+// has loaded, wait, or that page would open without its print details, source and project button.
+const scriptsReady = new Promise((ready) => {
+  if (document.readyState === 'complete') return ready();
+  document.addEventListener('DOMContentLoaded', ready, { once: true });
+  window.addEventListener('load', ready, { once: true });
+});
+Promise.all([refresh(), scriptsReady]).then(route);
 
 // Phone layout: the sidebar becomes a drawer opened from the header.
 function setMenu(open) {

@@ -1750,7 +1750,8 @@ body.viewing-model #error-banner {
 .detail-gallery {
   display: flex;
   gap: 8px;
-  padding: 12px 2px 2px;
+  margin: 0 -5px;
+  padding: 14px 5px 5px; /* Room for the ring around the picture on show. */
   overflow-x: auto;
   scrollbar-width: thin;
 }
