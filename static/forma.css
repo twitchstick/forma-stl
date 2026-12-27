@@ -2450,6 +2450,66 @@ body.viewing-model #board {
   }
 }
 
+/* ---------- Printer connection (My printers) ---------- */
+
+.printer-connection {
+  margin: 16px 0 0;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+.printer-connection legend {
+  padding: 0 6px;
+  margin-left: -6px;
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.printer-conn-fields {
+  margin-top: 14px;
+}
+.printer-conn-fields[hidden] {
+  display: none;
+}
+.printer-conn-fields > label:not(.checkbox-label) {
+  margin-bottom: 4px;
+}
+.printer-conn-fields .form-two {
+  margin-bottom: 14px;
+}
+#printer-code-saved {
+  color: var(--printed);
+}
+.connection-test {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.connection-result {
+  flex: 1 1 200px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+.connection-result[data-result='online'] {
+  color: var(--printed);
+}
+.connection-result[data-result='auth_failed'],
+.connection-result[data-result='unreachable'],
+.connection-result[data-result='error'] {
+  color: var(--danger);
+}
+.connection-result[data-result='no_data'] {
+  color: var(--printing);
+}
+.printer-connection-summary {
+  display: block;
+  color: var(--muted);
+}
+
 /* ---------- Responsive ---------- */
 
 @media (max-width: 1100px) {

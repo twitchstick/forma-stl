@@ -102,35 +102,102 @@ function clearPrinterForm() {
   $('#printer-form').reset();
   $('#printer-form-heading').textContent = 'Add a printer';
   $('#printer-message').textContent = '';
+  showConnectionFields(null);
 }
-async function openPrinters() {
+// Live status connection. The access code is write-only: the server only says whether one is saved.
+function showConnectionFields(p) {
+  const form = $('#printer-form'),
+    saved = Boolean(p?.has_access_code);
+  $('#printer-conn-fields').hidden = form.elements.conn_kind.value !== 'bambu';
+  $('#printer-code-saved').hidden = !saved;
+  $('#printer-clear-code-row').hidden = !saved;
+  form.elements.access_code.placeholder = saved ? '•••••••• saved' : 'From the printer’s screen';
+  $('#printer-test-result').textContent = '';
+  $('#printer-test-result').dataset.result = '';
+}
+$('#printer-conn-kind').onchange = () => {
+  $('#printer-conn-fields').hidden = $('#printer-conn-kind').value !== 'bambu';
+  if ($('#printer-conn-kind').value === 'bambu' && !editingPrinterId) $('#printer-form').elements.conn_enabled.checked = true;
+};
+function connectionText(p) {
+  if (p.conn_kind !== 'bambu') return '';
+  return 'Live status: Bambu Lab LAN' + (p.host ? ' · ' + p.host : '') + (p.conn_enabled ? '' : ' · off');
+}
+function editPrinterProfile(p) {
+  editingPrinterId = p.id;
+  const form = $('#printer-form');
+  form.reset();
+  for (const k of ['name', 'width', 'depth', 'height', 'nozzle', 'notes', 'slicer', 'preset', 'conn_kind', 'host', 'serial'])
+    if (form.elements[k]) form.elements[k].value = p[k] ?? '';
+  form.elements.conn_enabled.checked = Boolean(p.conn_enabled);
+  form.elements.access_code.value = '';
+  showConnectionFields(p);
+  $('#printer-form-heading').textContent = 'Edit ' + p.name;
+  $('#printer-message').textContent = '';
+}
+async function openPrinters(editId = null) {
   try {
     printerProfiles = await api('/api/printers');
     renderPrinters();
     clearPrinterForm();
     if (typeof loadPrinterPresetPicker === 'function') await loadPrinterPresetPicker();
     $('#printers-dialog').showModal();
+    const p = editId && printerProfiles.find((x) => x.id === editId);
+    if (p) {
+      editPrinterProfile(p);
+      if (!p.conn_kind) {
+        $('#printer-conn-kind').value = 'bambu';
+        $('#printer-conn-kind').onchange();
+        $('#printer-form').elements.conn_enabled.checked = true;
+      }
+      $('#printer-form').scrollIntoView({ behavior: 'smooth' });
+    }
   } catch (e) {
     notify(e.message);
   }
 }
+$('#printer-test').onclick = async () => {
+  const form = $('#printer-form'),
+    button = $('#printer-test'),
+    out = $('#printer-test-result');
+  button.disabled = true;
+  out.dataset.result = 'testing';
+  out.textContent = 'Testing… this takes up to 10 seconds.';
+  try {
+    const result = await api('/api/printers/test', {
+      method: 'POST',
+      body: JSON.stringify({
+        id: editingPrinterId || undefined,
+        host: form.elements.host.value,
+        serial: form.elements.serial.value,
+        access_code: form.elements.access_code.value,
+      }),
+    });
+    out.dataset.result = result.result;
+    out.textContent =
+      ({ online: 'Online · ', auth_failed: 'Access code refused · ', unreachable: 'Unreachable · ', no_data: 'No status · ' }[
+        result.result
+      ] || '') + result.message;
+  } catch (error) {
+    out.dataset.result = 'error';
+    out.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
 function renderPrinters() {
   $('#printers-list').innerHTML =
     printerProfiles
       .map(
         (p) =>
-          `<div class="settings-card"><div class="printer-title"><h3>${escapeHTML(p.name)}</h3><div><button class="text-button" data-edit-printer="${p.id}">Edit</button><button class="danger-button" data-delete-printer="${p.id}">Remove</button></div></div><p>${p.width} × ${p.depth} × ${p.height} mm${p.nozzle ? ' · ' + p.nozzle + ' mm nozzle' : ''}</p>${p.slicer ? `<small>Preferred slicer: ${escapeHTML(p.slicer === 'bambu' ? 'Bambu Studio' : 'Snapmaker Orca')}</small>` : ''}${p.notes ? `<p class="hint">${escapeHTML(p.notes)}</p>` : ''}</div>`
+          `<div class="settings-card"><div class="printer-title"><h3>${escapeHTML(p.name)}</h3><div><button class="text-button" data-edit-printer="${p.id}">Edit</button><button class="danger-button" data-delete-printer="${p.id}">Remove</button></div></div><p>${p.width} × ${p.depth} × ${p.height} mm${p.nozzle ? ' · ' + p.nozzle + ' mm nozzle' : ''}</p>${p.slicer ? `<small>Preferred slicer: ${escapeHTML(p.slicer === 'bambu' ? 'Bambu Studio' : 'Snapmaker Orca')}</small>` : ''}${connectionText(p) ? `<small class="printer-connection-summary">${escapeHTML(connectionText(p))}</small>` : ''}${p.notes ? `<p class="hint">${escapeHTML(p.notes)}</p>` : ''}</div>`
       )
       .join('') ||
     '<p class="hint">No printers yet. Enter the usable dimensions from your printer’s specifications.</p>';
   $$('[data-edit-printer]').forEach(
     (b) =>
       (b.onclick = () => {
-        const p = printerProfiles.find((p) => p.id === b.dataset.editPrinter);
-        editingPrinterId = p.id;
-        for (const k of ['name', 'width', 'depth', 'height', 'nozzle', 'notes', 'slicer', 'preset'])
-          $('#printer-form').elements[k].value = p[k] ?? '';
-        $('#printer-form-heading').textContent = 'Edit ' + p.name;
+        editPrinterProfile(printerProfiles.find((p) => p.id === b.dataset.editPrinter));
         $('#printer-form').scrollIntoView({ behavior: 'smooth' });
       })
   );
@@ -143,6 +210,7 @@ function renderPrinters() {
           printerProfiles = await api('/api/printers');
           renderPrinters();
           clearPrinterForm();
+          document.dispatchEvent(new Event('forma:printers-changed'));
         } catch (e) {
           $('#printer-message').textContent = e.message;
         }
@@ -153,8 +221,13 @@ $('#printers-button').onclick = openPrinters;
 $('#printer-cancel').onclick = clearPrinterForm;
 $('#printer-form').onsubmit = async (e) => {
   e.preventDefault();
-  const p = Object.fromEntries(new FormData(e.currentTarget)),
+  const form = e.currentTarget,
+    p = Object.fromEntries(new FormData(form)),
     b = e.submitter;
+  // Checkboxes are sent as true/false; a blank access code keeps the saved one.
+  p.conn_enabled = form.elements.conn_enabled.checked;
+  p.clear_access_code = form.elements.clear_access_code.checked;
+  if (!p.access_code) delete p.access_code;
   b.disabled = true;
   try {
     await api('/api/printers' + (editingPrinterId ? '/' + editingPrinterId : ''), {
@@ -164,6 +237,7 @@ $('#printer-form').onsubmit = async (e) => {
     printerProfiles = await api('/api/printers');
     renderPrinters();
     clearPrinterForm();
+    document.dispatchEvent(new Event('forma:printers-changed'));
     notify('Printer saved.');
   } catch (error) {
     $('#printer-message').textContent = error.message;
