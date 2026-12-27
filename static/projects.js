@@ -49,8 +49,11 @@ async function loadBoard() {
     $('#board-message').hidden = false;
   }
 }
-function openBoard() {
+function openBoard({ push = true } = {}) {
   if (typeof modelPageId !== 'undefined' && modelPageId) leaveModelPage({ replace: true });
+  if (typeof closePrinters === 'function') closePrinters();
+  if (typeof closeHistory === 'function') closeHistory();
+  if (push && location.pathname !== '/projects') history.pushState({ projects: true }, '', '/projects');
   document.body.classList.add('viewing-board');
   $('#board').hidden = false;
   $('#projects-button').classList.add('active');
@@ -64,6 +67,7 @@ function closeBoard() {
   document.body.classList.remove('viewing-board');
   $('#board').hidden = true;
   $('#projects-button').classList.remove('active');
+  libraryTitle();
 }
 function plateThumb(plate) {
   const m = plate.model_id && models.find((x) => x.id === plate.model_id);
@@ -141,12 +145,26 @@ function renderBoard() {
   paintColors($('#board'));
   loadThumbnails($('#board-columns'));
 }
-$('#projects-button').onclick = openBoard;
+$('#projects-button').onclick = () => openBoard();
+function boardRoute() {
+  if (/^\/projects\/?$/.test(location.pathname)) openBoard({ push: false });
+  else closeBoard();
+}
+window.addEventListener('popstate', boardRoute);
+// Plates move by themselves while printers work, so look again now and then, but never
+// under the owner's hands: not mid-drag, with a dialog open or a menu in use.
+setInterval(() => {
+  if (!boardOpen() || document.visibilityState === 'hidden' || draggedPlate) return;
+  if ($$('dialog').some((d) => d.open) || $('#board').contains(document.activeElement)) return;
+  loadBoard();
+}, 20000);
 // Library views, collections and saved views all leave the board.
 document.addEventListener(
   'click',
   (e) => {
-    if (e.target.closest('[data-view], [data-collection], [data-saved-view], .brand')) closeBoard();
+    if (!boardOpen() || !e.target.closest('[data-view], [data-collection], [data-saved-view], .brand')) return;
+    closeBoard();
+    if (location.pathname.startsWith('/projects')) history.pushState({}, '', '/');
   },
   true
 );
@@ -480,3 +498,6 @@ $('#board-printer').onchange = (e) => {
   boardPrinter = e.target.value;
   renderBoard();
 };
+
+// A bookmarked or refreshed board opens straight away.
+if (location.pathname.startsWith('/projects')) queueMicrotask(boardRoute);

@@ -5,7 +5,7 @@ import uuid
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
-from flask import abort, jsonify, request
+from flask import abort, jsonify, request, send_from_directory
 from catalog_tools import text
 
 STAGES = ('Backlog', 'Ready', 'Queued', 'Printing', 'Done', 'Failed')
@@ -132,6 +132,35 @@ def slice_plates(path):
     return plates
 
 
+def reorder(items, id, position):
+    """Return ids in their new order after moving id to position (clamped)."""
+    rest = [i for i in items if i != id]
+    rest.insert(min(position, len(rest)), id)
+    return rest
+
+
+def group(c, project_id, stage, without=None):
+    return [
+        r[0]
+        for r in c.execute(
+            'SELECT id FROM plates WHERE project_id=? AND stage=? AND id IS NOT ? ORDER BY position,created_at',
+            (project_id, stage, without),
+        )
+    ]
+
+
+def renumber(c, ids):
+    for n, pid in enumerate(ids):
+        c.execute('UPDATE plates SET position=? WHERE id=?', (n, pid))
+
+
+def move_plate(c, plate, stage, stamp):
+    """Move a plate row to the end of another column, keeping both columns numbered."""
+    c.execute('UPDATE plates SET stage=?,updated_at=? WHERE id=?', (stage, stamp, plate['id']))
+    renumber(c, group(c, plate['project_id'], stage, plate['id']) + [plate['id']])
+    renumber(c, group(c, plate['project_id'], plate['stage'], plate['id']))
+
+
 def register_projects(app, db, data, library, model, now):
     # data and library are the roots a file must live under before it is opened (print-time reads).
     with db() as c:
@@ -141,11 +170,10 @@ def register_projects(app, db, data, library, model, now):
         CREATE INDEX IF NOT EXISTS plates_board ON plates(project_id,stage,position);
         ''')
 
-    def reorder(items, id, position):
-        """Return ids in their new order after moving id to position (clamped)."""
-        rest = [i for i in items if i != id]
-        rest.insert(min(position, len(rest)), id)
-        return rest
+    @app.get('/projects')
+    def projects_page():
+        # The board is drawn in the browser; its address loads the app shell.
+        return send_from_directory(app.static_folder, 'index.html')
 
     @app.get('/api/projects')
     def list_projects():
@@ -241,19 +269,6 @@ def register_projects(app, db, data, library, model, now):
             'print_minutes': minutes,
             'notes': notes,
         }
-
-    def group(c, project_id, stage, without=None):
-        return [
-            r[0]
-            for r in c.execute(
-                'SELECT id FROM plates WHERE project_id=? AND stage=? AND id IS NOT ? ORDER BY position,created_at',
-                (project_id, stage, without),
-            )
-        ]
-
-    def renumber(c, ids):
-        for n, pid in enumerate(ids):
-            c.execute('UPDATE plates SET position=? WHERE id=?', (n, pid))
 
     def existing_project(c, id):
         if not c.execute('SELECT id FROM projects WHERE id=?', (id,)).fetchone():

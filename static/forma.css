@@ -3333,3 +3333,217 @@ body.viewing-printers #detail {
     transition: none !important;
   }
 }
+
+/* ---------- Print history and alerts ---------- */
+
+body.viewing-history .page-heading h1,
+body.viewing-history .heading-actions,
+body.viewing-history .view-tabs,
+body.viewing-history .library-toolbar,
+body.viewing-history .filter-row,
+body.viewing-history #model-grid,
+body.viewing-history #show-more,
+body.viewing-history #empty-state,
+body.viewing-history #no-results,
+body.viewing-history #watch-banner,
+body.viewing-history #bulk-bar,
+body.viewing-history #error-banner,
+body.viewing-model #history {
+  display: none !important;
+}
+@media (min-width: 861px) {
+  body.viewing-history .page-heading {
+    display: none;
+  }
+}
+.history-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 18px 0 22px;
+}
+.history-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 16px;
+  margin: 0 0 12px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--paper);
+}
+.history-summary[hidden] {
+  display: none;
+}
+.history-summary dt {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.history-summary dd {
+  margin: 2px 0 0;
+  font-size: var(--text-2xl);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.history-day {
+  margin: 26px 0 4px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.job-row {
+  display: flex;
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.job-picture {
+  flex: none;
+  width: 112px;
+  height: 72px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.job-picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.job-main {
+  flex: 1;
+  min-width: 0;
+}
+.job-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.job-title button {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.job-title button:hover,
+.job-extra a:hover {
+  text-decoration: underline;
+}
+.job-meta {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.job-main .printer-progress {
+  max-width: 360px;
+  margin: 8px 0 6px;
+}
+.job-extra {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.job-extra a {
+  color: var(--accent);
+}
+.job-filament {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.job-filament i {
+  width: 11px;
+  height: 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--swatch, transparent);
+}
+.job-notes {
+  margin-top: 6px;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.job-photo {
+  width: 100%;
+  max-height: 320px;
+  margin-bottom: 16px;
+  border-radius: var(--radius);
+  object-fit: cover;
+}
+.job-photo[hidden] {
+  display: none;
+}
+.job-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 16px;
+  margin: 0 0 18px;
+  font-size: var(--text-sm);
+}
+.job-facts dt {
+  color: var(--muted);
+}
+.job-facts dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.alert-group {
+  min-width: 0;
+  margin: 18px 0 0;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.alert-group legend {
+  margin-left: -6px;
+  padding: 0 6px;
+  font-weight: 600;
+}
+.alert-group .hint {
+  margin-bottom: 10px;
+}
+.alert-group .checkbox-label {
+  margin-top: 8px;
+}
+.alert-group .alert-photos {
+  margin-top: 14px;
+}
+.alert-advanced {
+  margin-top: 12px;
+}
+.alert-advanced summary {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.alert-advanced label {
+  margin-top: 12px;
+}
+@media (max-width: 600px) {
+  .history-filters select {
+    flex: 1 1 40%;
+    min-width: 0;
+  }
+  .history-summary {
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 14px 10px;
+    padding: 14px 16px;
+  }
+  .history-summary dd {
+    font-size: var(--text-xl);
+  }
+  .job-picture {
+    width: 72px;
+    height: 60px;
+  }
+}

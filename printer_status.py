@@ -356,6 +356,18 @@ def active_trays(p, device):
     return active
 
 
+def feeding_trays(p, device):
+    """Like active_trays, but on a dual-nozzle printer only the nozzle in use counts."""
+    extruder = as_dict(device.get('extruder'))
+    info = [e for e in as_list(extruder.get('info')) if isinstance(e, dict)]
+    state = integer(extruder.get('state'))
+    if len(info) > 1 and state is not None:
+        used = [e for e in info if integer(e.get('id')) == (state >> 4 & 0xF)]
+        if used:
+            return active_trays({}, {'extruder': {'info': used}})
+    return active_trays(p, device)
+
+
 def normalise(report, now=None, preset=''):
     """Clean status from a merged report. Unknown or missing fields become None; never raises on bad data."""
     now = now if now is not None else time.time()
@@ -562,6 +574,11 @@ class BambuConnection:
         self.error = ''
         self.last_message = None
         self.connected_at = None
+        self.needs_report = False  # Connected, but the status request had to wait its turn.
+        # Kept from the message stream: a cancelled print shows its code for only a couple
+        # of seconds, too short for anything that looks at the merged state now and then.
+        self.last_print_error = (None, None)  # (code, when)
+        self.last_end = (None, None)  # ('FINISH' or 'FAILED', when)
         self.lock = threading.Lock()
         self.stopping = threading.Event()
         self.thread = None
@@ -600,7 +617,7 @@ class BambuConnection:
             self.error = ''
             self.connected_at = self.clock()
         client.subscribe('device/' + self.serial + '/report', qos=0)
-        send_pushall(client, self.serial, self.gate)
+        self.needs_report = not send_pushall(client, self.serial, self.gate)
 
     def on_message(self, client, userdata, message):
         self.handle_payload(message.payload)
@@ -616,12 +633,22 @@ class BambuConnection:
             return
         with self.lock:
             if isinstance(data.get('print'), dict):
+                self.note_events(data['print'])
                 merge(self.report.setdefault('print', {}), data['print'])
             if isinstance(data.get('device'), dict):
                 merge(self.report.setdefault('device', {}), data['device'])
             self.last_message = self.clock()
             if self.state != 'auth_failed':
                 self.state = 'online'
+
+    def note_events(self, new):
+        """Remember short-lived job events from one report. Called with the lock held, before merging."""
+        error = print_error(new.get('print_error'))
+        if error:
+            self.last_print_error = (error['code'], self.clock())
+        state = new.get('gcode_state')
+        if state in ('FINISH', 'FAILED') and self.report.get('print', {}).get('gcode_state') != state:
+            self.last_end = (state, self.clock())
 
     def on_disconnect(self, client, userdata, flags, reason_code, properties=None):
         with self.lock:
@@ -668,9 +695,11 @@ class BambuConnection:
                     break
                 with self.lock:
                     online, last = self.state == 'online', self.last_message or self.connected_at or 0
-                if online and self.clock() - last > STALE_AFTER:
-                    # A quiet printer: one more full report, still at most every five minutes.
-                    send_pushall(client, self.serial, self.gate)
+                if online and (self.needs_report or self.clock() - last > STALE_AFTER):
+                    # A quiet printer, or a reconnect that came too soon after the last request:
+                    # one more full report, still at most every five minutes.
+                    if send_pushall(client, self.serial, self.gate):
+                        self.needs_report = False
             try:
                 client.disconnect()
             except Exception:
@@ -704,6 +733,25 @@ class BambuConnection:
             else None,
             'stale': bool(state == 'online' and heard and now - heard > STALE_AFTER),
         }, status
+
+    def job_facts(self):
+        """What the print recorder needs beyond the public status, or None until a report has arrived."""
+        with self.lock:
+            if self.state != 'online' or not self.last_message or not self.report:
+                return None
+            if self.last_message < (self.connected_at or 0) or self.clock() - self.last_message > STALE_AFTER:
+                return None
+            p = as_dict(self.report.get('print'))
+            device = as_dict(p.get('device')) or as_dict(self.report.get('device'))
+            return {
+                'task': next(
+                    (str(p[k]) for k in ('task_id', 'subtask_id') if str(p.get(k) or '0') not in ('0', '-1')), ''
+                )[:100],
+                'started': integer(p.get('gcode_start_time')),
+                'feeding': feeding_trays(p, device),
+                'print_error': self.last_print_error,
+                'end': self.last_end,
+            }
 
 
 class FakeConnection(BambuConnection):

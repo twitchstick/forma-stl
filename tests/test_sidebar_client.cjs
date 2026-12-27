@@ -63,7 +63,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
   );
   assert.deepEqual(
     $$('#settings-group .nav-item').map((b) => b.id),
-    ['printers-button', 'duplicates-button', 'account-button', 'settings-button']
+    ['printers-button', 'alerts-button', 'duplicates-button', 'account-button', 'settings-button']
   );
 
   // With nothing waiting, no badge; waiting imports show on the collapsed Import heading.

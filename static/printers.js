@@ -144,6 +144,7 @@ function schedulePoll() {
 function enterPrinters() {
   if (typeof modelPageId !== 'undefined' && modelPageId) leaveModelPage({ replace: true });
   if (typeof closeBoard === 'function') closeBoard();
+  if (typeof closeHistory === 'function') closeHistory();
   document.body.classList.add('viewing-printers');
   $('#printers-nav').classList.add('active');
   $$('.nav-item[data-view]').forEach((b) => b.classList.remove('active'));
@@ -170,15 +171,15 @@ function closePrinters() {
   $('#printer-dashboard').hidden = true;
   $('#printer-page').hidden = true;
   $('#printers-nav').classList.remove('active');
-  document.title = 'Forma · Your print library';
+  libraryTitle();
 }
 $('#printers-nav').onclick = () => openPrinterDashboard();
-// Library views, collections, saved views and the project board all leave the printers.
+// Library views, collections and saved views all leave the printers.
 document.addEventListener(
   'click',
   (e) => {
     if (!printersOpen()) return;
-    if (!e.target.closest('[data-view], [data-collection], [data-saved-view], #projects-button')) return;
+    if (!e.target.closest('[data-view], [data-collection], [data-saved-view]')) return;
     closePrinters();
     if (location.pathname.startsWith('/printers')) history.pushState({}, '', '/');
   },

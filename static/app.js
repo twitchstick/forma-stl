@@ -205,6 +205,13 @@ function showMoreCards() {
   shownCards = from + CARD_BATCH;
   drawCards(from, shownCards);
 }
+// The library redraws in the background; it names the tab only when it is what's on screen.
+function libraryTitle() {
+  const elsewhere = ['viewing-board', 'viewing-printers', 'viewing-history'].some((c) =>
+    document.body.classList.contains(c)
+  );
+  if (!modelPageId && !elsewhere) document.title = ($('#page-title').textContent || 'Library') + ' · Forma';
+}
 function render() {
   let favorites = 0,
     queued = 0,
@@ -241,7 +248,7 @@ function render() {
   $('#source-filter').value = previousSource;
   const names = { all: 'Library', favorites: 'Favorites', queue: 'To print', printed: 'Printed' };
   $('#page-title').textContent = view === 'collection' ? activeCollection : names[view] || names.all;
-  if (!modelPageId) document.title = ($('#page-title').textContent || 'Library') + ' · Forma';
+  libraryTitle();
   const base = models.filter(
     (m) =>
       view === 'all' ||

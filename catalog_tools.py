@@ -233,7 +233,11 @@ def register_catalog_tools(app, db, data, library, model, now):
                 [
                     dict(r)
                     for r in c.execute(
-                        'SELECT * FROM print_logs WHERE model_id=? ORDER BY printed_on DESC,created_at DESC', (id,)
+                        # Prints Forma recorded itself may have a camera picture.
+                        'SELECT l.*,j.id AS job_id,COALESCE(j.photo,0) AS job_photo FROM print_logs l '
+                        'LEFT JOIN print_jobs j ON j.log_id=l.id WHERE l.model_id=? '
+                        'ORDER BY l.printed_on DESC,l.created_at DESC',
+                        (id,),
                     )
                 ]
             )

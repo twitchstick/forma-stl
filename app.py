@@ -29,6 +29,8 @@ from catalog_tools import register_catalog_tools
 from projects import register_projects
 from printer_status import PrinterMonitor
 from printers_live import register_printer_live
+from alerts import register_alerts
+from print_history import PHOTO_FOLDER, register_print_history
 from slicers import register_slicers
 from account import Account
 from source_import import SourceImports
@@ -221,7 +223,9 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
         if not public_read and request.path != '/api/auth/login':
             authenticated = account.authenticate()
             if not authenticated and not public_auth:
-                if request.path in ('/', '/printers') or request.path.startswith(('/models/', '/printers/')):
+                if request.path in ('/', '/printers', '/projects', '/history') or request.path.startswith(
+                    ('/models/', '/printers/')
+                ):
                     return send_from_directory(app.static_folder, 'login.html'), 401
                 return jsonify(error='Sign in to Forma.', login_required=True), 401
         if request.method in ('POST', 'PATCH', 'DELETE'):
@@ -516,6 +520,8 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
     # Live printer status connects to printers only in the running server, never in tests.
     app.extensions['printer_monitor'] = PrinterMonitor(db)
     register_printer_live(app, db)
+    register_alerts(app, db)
+    register_print_history(app, db, data)
 
     @app.get('/api/watch')
     def watch_status():
@@ -740,9 +746,10 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
                     source.backup(target)
                 with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as z:
                     z.write(snapshot, 'forma.sqlite3')
-                    for p in uploads.rglob('*'):
-                        if p.is_file():
-                            z.write(p, str(p.relative_to(data)))
+                    for folder in (uploads, data / PHOTO_FOLDER):
+                        for p in folder.rglob('*'):
+                            if p.is_file():
+                                z.write(p, str(p.relative_to(data)))
             archive.seek(0)
             # The WSGI file wrapper closes and removes the temporary archive.
             return send_file(archive, as_attachment=True, download_name='forma-backup.zip', mimetype='application/zip')
@@ -757,6 +764,8 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
         services.start()
         app.extensions['collection_schedules'].start()
         app.extensions['printer_monitor'].start()
+        app.extensions['alerts'].start()
+        app.extensions['print_recorder'].start()
     return app
 
 

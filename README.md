@@ -21,6 +21,7 @@ A personal, self-hosted STL library for Unraid with dark, light and system appea
 - SQLite persistence, duplicate-source detection, duplicate-attachment detection, JSON catalog export, and downloadable database/upload backups.
 - MakerWorld browser companion: choose collections or liked models, stage metadata and optional default-profile 3MF files, then approve selected items inside Forma. Multiple collection memberships are preserved.
 - **Printers**: read-only live status for Bambu Lab printers on your network: a dashboard of every printer and a live page per printer (`/printers/<id>`) with the camera, job progress, temperatures, fans, AMS filament and HMS alerts. Forma never sends commands to a printer.
+- **Print history and alerts**: every print on a connected printer is recorded with its result, time, filament and a last camera picture, moves its plate on the project board, and can alert your phone (ntfy) or Discord.
 - Account settings with password changes, profile pictures, display names and browser session management. Core catalog features need no cloud account or API key.
 
 **Website imports are best effort.** Some model sites block automated requests or require sign-in. In that case, save the source URL and enter the title and photo manually. Link imports do not download STL files, bypass access controls, or synchronize accounts. Upload files you have downloaded yourself. STL files generally do not contain product photos; Forma keeps images from source pages, uploads, or neighboring files in your model folder.
@@ -127,7 +128,7 @@ The Unraid template also caps the whole container with `--memory=3g` in Extra Pa
 
 ## Backups and recovery
 
-In **Library settings**, download a full backup. It contains a consistent SQLite snapshot and all uploaded files. Existing read-only share files remain on the share and must be backed up separately. A JSON export contains catalog metadata only. The full backup's database also holds the access codes of printers you connected for live status (they are needed to reach the printer), so keep backups private; the JSON catalog export never includes them.
+In **Library settings**, download a full backup. It contains a consistent SQLite snapshot and all uploaded files. Existing read-only share files remain on the share and must be backed up separately. A JSON export contains catalog metadata only. The full backup also holds print photos, the access codes of printers you connected for live status, and any Discord webhook or ntfy token you saved for alerts, so keep backups private; the JSON catalog export never includes them.
 
 To restore: stop the container, preserve a copy of its current appdata, extract `forma.sqlite3` and `files/` from the backup into an **empty** appdata directory, then restart with the same `/data` and `/library` mappings. Backups contain absolute container paths; keep these mappings unchanged. Do not mix a restored database with old SQLite `-wal` or `-shm` files. When an update changes the database, Forma first saves a copy in `/data/backups` (the five most recent are kept). To undo an update, stop the container, replace `forma.sqlite3` with the newest copy, and run the previous image. Images and files scanned from your model share remain linked to their original locations. Moving or renaming those original files breaks those links.
 
@@ -233,6 +234,25 @@ Turn on **Show live status** and use **Test connection** to check it: it reports
 **Access code storage.** The access code is stored in the Forma database because the printer requires it for every connection. It is write-only in the app: the API never returns it (only whether one is saved), and it is kept out of logs, error messages, pages and the JSON catalog export. Leave the field blank when editing to keep the saved code, or tick **Forget the saved access code**. The **full backup** contains the database and therefore the access codes; store backups privately. If a code leaks, change it on the printer's screen and enter the new one in Forma.
 
 Only Bambu Lab printers are supported in this phase. The connection type field leaves room for others (such as Moonraker for the Snapmaker U1) later. For a screenshot or development preview without printers, start Forma with `FORMA_FAKE_PRINTERS=1`: connected printers then show sample status and a test picture and no printer is contacted. Never set it in production.
+
+## Print history and alerts
+
+**Print history** in the sidebar (`/history`) lists every print Forma saw on a [connected printer](#live-printer-status-read-only): result, start and running time, filament, printer and a last camera picture, with totals and a success rate for the period you choose. It is recorded by the server from the same read-only status, so no page needs to be open. Click a print to correct its result, add notes or link it to a model; finished and failed prints of a linked model also appear in that model's own print history.
+
+- **Results.** *Finished*, *Failed* and *Cancelled* come from the printer. *Unknown* means the print ended while Forma was not running or could not reach the printer. The success rate counts only finished and failed prints. A printer reports "finished" even for a messy print, so correct those by hand.
+- **"About" times.** Forma marks a time as approximate when it did not see the start or the end.
+- **Filament** lists the AMS or external spools that fed the print. Weights are not recorded.
+- **Pictures** are saved in `/data/print-photos` for the latest 1,000 prints and are included in the full backup.
+- **Not recorded:** prints that both started and ended while Forma was off, and the printer's own calibration runs.
+
+**Project board.** When a print starts, the plate whose title, file or model has the same name moves to **Printing**; it then goes to **Done**, **Failed**, or back to **Ready** if you cancelled. A plate you put in **Printing** on that printer within the hour also counts. If more than one plate could match, Forma leaves the board alone, and a plate you move by hand stays where you put it. Turn this off under **Settings → Alerts**.
+
+**Alerts.** Under **Settings → Alerts**, add one or both destinations and use **Save and send a test**:
+
+- **Phone, through [ntfy](https://ntfy.sh)**: install the ntfy app, press **Create one** for a hard-to-guess topic, and subscribe to that topic in the app. On the public ntfy.sh server anyone who knows the topic can read the alerts, and photos stay there for a few hours. Your own ntfy server, with an optional access token, also works.
+- **Discord**: paste a channel's webhook address.
+
+Choose which events to send: finished, failed, paused, or a serious printer problem. Cancelling a print yourself sends nothing. Alerts contain the printer's name, the print's name, times, error codes and, unless you turn it off, a camera photo. Nothing is sent anywhere until you add a destination. The Discord address and ntfy token are write-only like the printer access codes: the app never shows them again, but the full backup contains them.
 
 ## Account and profile
 
