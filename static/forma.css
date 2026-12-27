@@ -3996,6 +3996,7 @@ body.viewing-model #filament {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
   gap: 14px;
+  grid-auto-flow: dense;
 }
 .spool-card {
   display: flex;
@@ -4031,6 +4032,80 @@ body.viewing-model #filament {
   color: var(--danger);
   font-size: var(--text-sm);
   font-weight: 600;
+}
+.spool-count {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.spool-card.is-open {
+  grid-column: 1 / -1;
+}
+.spool-card.is-open .spool-bar {
+  margin-top: 0;
+}
+#spool-grid .spool-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 0 28px;
+  margin-top: 12px;
+}
+.spool-group li {
+  display: flex;
+  gap: 10px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  font-size: var(--text-sm);
+}
+.spool-group button {
+  padding: 0;
+  font-weight: 600;
+}
+.spool-group button:hover {
+  text-decoration: underline;
+}
+.spool-group small {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  text-align: right;
+}
+#spool-import-form > .hint {
+  margin-bottom: 16px;
+}
+#spool-import-form ul {
+  padding: 0;
+  list-style: none;
+}
+.import-facts {
+  margin-bottom: 12px;
+  font-weight: 600;
+}
+.import-problems {
+  margin-bottom: 12px;
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+.import-list {
+  max-height: 260px;
+  margin-bottom: 16px;
+  overflow: auto;
+}
+.import-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 4px 7px 0;
+  border-top: 1px solid var(--line);
+  font-size: var(--text-sm);
+}
+.import-list span {
+  flex: 1;
+  min-width: 0;
+}
+.import-list small {
+  flex: none;
+  color: var(--muted);
 }
 .spool-bar {
   flex: none;

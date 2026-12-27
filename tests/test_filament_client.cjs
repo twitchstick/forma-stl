@@ -70,6 +70,16 @@ async function open(address, data) {
     const method = opt.method || 'GET',
       body = typeof opt.body === 'string' ? JSON.parse(opt.body) : null;
     requests.push({ url, method, body });
+    if (url === '/api/spools/import') {
+      if (!body.csv.includes('short_code')) return response({ error: 'Not a spool list.' }, 400);
+      const items = [spool('a'), spool('a'), spool('b', { left_grams: 0 })];
+      return response({
+        items: items.map((s) => ({ ...s, used_up: !s.left_grams })),
+        already: 4,
+        problems: [{ line: 7, message: 'It has <no> code.' }],
+        added: body.save ? (body.used_up ? 3 : 2) : 0,
+      });
+    }
     if (method !== 'GET') {
       if (body?.material === 'bad') return response({ error: 'Enter the material.' }, 400);
       return response({ ok: true });
@@ -266,6 +276,78 @@ const base = {
   assert.equal(empty.$('#spool-place-row').hidden, true);
   assert.deepEqual(empty.errors, []);
   empty.w.close();
+  // ---------- Many identical spools ----------
+  const like = (id, more) => spool(id, { label: 'Bambu <Lab> PLA Black', color: '#000000', left_grams: 1000, ...more });
+  const many = await open('/filament', {
+    ...base,
+    spools: [
+      like('k1'),
+      like('k2'),
+      like('k3', { left_grams: 300, printer_id: 'p1', slot: '0:1' }),
+      spool('w', { label: 'A PLA White', color: '#FFFFFF' }),
+      spool('g', { label: 'A PETG Black', color: '#000000', material: 'PETG' }),
+      spool('p', { label: 'Z PLA+ Gray', color: '#101010', material: 'PLA+/Pro' }),
+    ],
+    printers: [{ id: 'p1', name: 'P1S', slots: [slot('0:0', 'Slot 1', { color: '#0A0A0A' }), slot('0:1', 'Slot 2')] }],
+    attention: [job],
+  });
+  assert.equal(many.$$('.spool-card').length, 4);
+  assert.match(many.$('#spool-grid').textContent, /PLA Black×32\.3 kg in 3 spools1 in a printer/);
+  assert.equal(many.$('.spool-group'), null);
+  many.$('[data-group]').click();
+  assert.equal(many.$('[data-group]').getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(
+    many.$$('.spool-group li').map((li) => li.textContent),
+    ['300 gP1S · Slot 2', '1 kgOn the shelf', '1 kgOn the shelf']
+  );
+  many.$('.spool-group [data-spool]').click();
+  await settle();
+  assert.equal(many.$('#spool-dialog').open, true);
+  many.$('#spool-dialog').close();
+  // One menu line for the two full ones; nearest color of the material first, PLA+ counts as PLA.
+  const [first, second] = many.$$('[data-slot]').map((s) => [...s.options].slice(2).map((o) => o.textContent));
+  assert.equal(first.length, 5);
+  assert.match(first[0], /^Z PLA\+ Gray/);
+  assert.match(
+    first.find((t) => /2 of these/.test(t)),
+    /PLA Black · 1 kg · 2 of these$/
+  );
+  assert.match(first[4], /PETG/);
+  assert.equal(second.length, 5);
+  assert.equal(many.$$('[data-slot]')[1].value, 'k3');
+  many.$('[data-usage]').click();
+  await settle();
+  assert.match(many.$('.usage-row select').options[1].textContent, /PLA Black · 300 g left$/);
+  many.$('#usage-dialog').close();
+
+  // ---------- Importing a list ----------
+  const choose = async (text) => {
+    const input = many.$('#spool-import-file');
+    Object.defineProperty(input, 'files', { configurable: true, value: [{ text: async () => text }] });
+    input.dispatchEvent(new many.w.Event('change'));
+    await settle();
+  };
+  many.$('#import-spools').click();
+  assert.equal(many.$('#spool-import-save').disabled, true);
+  await choose('something else');
+  assert.equal(many.$('#spool-import-message').textContent, 'Not a spool list.');
+  assert.equal(many.$('#spool-import-save').disabled, true);
+  await choose('short_code,…');
+  assert.equal(many.$('#spool-import-message').textContent, '');
+  assert.match(many.$('#spool-import-facts').textContent, /^2 spools, 1\.28 kg in all\. 4 already in Forma/);
+  assert.match(many.$('#spool-import-problems').textContent, /Line 7 is left out\. It has <no> code\./);
+  assert.match(many.$('#spool-import-list').textContent, /PLA a ×2/);
+  assert.equal(many.$('#spool-import-save').textContent, 'Add 2 spools');
+  many.$('#spool-import-used').checked = true;
+  many.$('#spool-import-used').dispatchEvent(new many.w.Event('change'));
+  assert.equal(many.$('#spool-import-save').textContent, 'Add 3 spools');
+  await many.submit('#spool-import-form');
+  const sent = many.last('POST', /import$/).body;
+  assert.deepEqual([sent.save, sent.used_up], [true, true]);
+  assert.equal(many.$('#spool-import-dialog').open, false);
+  assert.match(many.$('#toast').textContent, /3 spools added/);
+  assert.deepEqual(many.errors, []);
+  many.w.close();
   console.log('Filament client tests passed');
 })().catch((error) => {
   console.error(error);

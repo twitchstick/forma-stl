@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from flask import abort, jsonify, request, send_from_directory
 
 from catalog_tools import text
+from spool_import import read_export
 
 SLOT = re.compile(r'^(external|\d{1,3}):\d{1,3}$')
 COLOR = re.compile(r'^#[0-9A-Fa-f]{6}$')
@@ -154,7 +155,8 @@ def used_by(job, feeds, needs, sizes):
 def spool_label(spool):
     """Such as "Bambu Lab PLA Matte Charcoal", without saying the material twice."""
     name, material = spool['name'], spool['material']
-    both = name if material.lower() in name.lower() else f'{material} {name}'
+    said = re.search(rf'(?<!\w){re.escape(material)}(?!\w)', name, re.IGNORECASE)  # but "Platinum" is no PLA
+    both = name if said else f'{material} {name}'
     return ' '.join(f'{spool["brand"]} {both}'.split())
 
 
@@ -201,7 +203,7 @@ class Filament:
         self.changed = {}  # (printer id, slot or spool) -> how many looks in a row something else was there
         with db() as c:
             c.executescript('''
-            CREATE TABLE IF NOT EXISTS spools(id TEXT PRIMARY KEY,material TEXT NOT NULL,brand TEXT NOT NULL DEFAULT '',name TEXT NOT NULL DEFAULT '',color TEXT NOT NULL DEFAULT '',net_grams REAL NOT NULL,start_grams REAL NOT NULL,price REAL,low_grams REAL,notes TEXT NOT NULL DEFAULT '',printer_id TEXT REFERENCES printers(id) ON DELETE SET NULL,slot TEXT NOT NULL DEFAULT '',slot_mark TEXT NOT NULL DEFAULT '',tag TEXT NOT NULL DEFAULT '',finished_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS spools(id TEXT PRIMARY KEY,material TEXT NOT NULL,brand TEXT NOT NULL DEFAULT '',name TEXT NOT NULL DEFAULT '',color TEXT NOT NULL DEFAULT '',net_grams REAL NOT NULL,start_grams REAL NOT NULL,price REAL,low_grams REAL,notes TEXT NOT NULL DEFAULT '',printer_id TEXT REFERENCES printers(id) ON DELETE SET NULL,slot TEXT NOT NULL DEFAULT '',slot_mark TEXT NOT NULL DEFAULT '',tag TEXT NOT NULL DEFAULT '',ref TEXT NOT NULL DEFAULT '',finished_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS filament_usage(id TEXT PRIMARY KEY,job_id TEXT REFERENCES print_jobs(id) ON DELETE SET NULL,spool_id TEXT REFERENCES spools(id) ON DELETE SET NULL,grams REAL NOT NULL,cost REAL,approx INTEGER NOT NULL DEFAULT 0,source TEXT NOT NULL,slot TEXT NOT NULL DEFAULT '',name TEXT NOT NULL DEFAULT '',color TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS filament_usage_spool ON filament_usage(spool_id);
             CREATE INDEX IF NOT EXISTS filament_usage_job ON filament_usage(job_id);
@@ -418,7 +420,13 @@ def register_filament(app, db):
         return found[0]
 
     def public(s):
-        return {k: v for k, v in s.items() if k not in ('tag', 'slot_mark', 'start_grams', 'updated_at')}
+        return {k: v for k, v in s.items() if k not in ('tag', 'slot_mark', 'ref', 'start_grams', 'updated_at')}
+
+    def insert(c, id, fields):
+        row = {'id': id, **fields, 'created_at': now(), 'updated_at': now()}
+        c.execute(
+            'INSERT INTO spools(' + ','.join(row) + ') VALUES (' + ','.join('?' * len(row)) + ')', tuple(row.values())
+        )
 
     def wanted_slot(c, p):
         """(printer id, slot) the owner chose, or (None, '') for the shelf."""
@@ -500,14 +508,42 @@ def register_filament(app, db):
         with db() as c:
             printer_id, slot = wanted_slot(c, p)
             for id in ids:
-                row = {'id': id, **fields, 'created_at': now(), 'updated_at': now()}
-                c.execute(
-                    'INSERT INTO spools(' + ','.join(row) + ') VALUES (' + ','.join('?' * len(row)) + ')',
-                    tuple(row.values()),
-                )
+                insert(c, id, fields)
             if slot:
                 filament.place(c, ids[0], printer_id, slot, now())
         return jsonify(ids=ids), 201
+
+    @app.post('/api/spools/import')
+    def import_spools():
+        """Look through an exported spool list, and with 'save' add the spools that are not here yet."""
+        p = payload()
+        for key in ('save', 'used_up'):
+            if not isinstance(p.get(key, False), bool):
+                raise ValueError('Use true or false.')
+        items, problems, already, added = [], [], 0, 0
+        with db() as c:
+            known = {r[0] for r in c.execute("SELECT ref FROM spools WHERE ref!=''")}
+            for line, spool, problem in read_export(p.get('csv')):
+                try:
+                    if problem:
+                        raise ValueError(problem)
+                    fields = spool_fields(spool, new=True)
+                    left = number(spool['left_grams'], 'The weight that is left is not possible.')
+                except ValueError as error:
+                    problems.append({'line': line, 'message': str(error)})
+                    continue
+                if spool['ref'] in known:
+                    already += 1
+                    continue
+                known.add(spool['ref'])
+                used_up = spool['used_up']
+                shown = {k: fields[k] for k in ('material', 'color', 'net_grams')}
+                items.append({**shown, 'label': spool_label(fields), 'left_grams': left, 'used_up': used_up})
+                if p.get('save') and (p.get('used_up') or not used_up):
+                    fields.update(start_grams=left, ref=spool['ref'], finished_at=now() if used_up else None)
+                    insert(c, str(uuid.uuid4()), fields)
+                    added += 1
+        return jsonify(items=items, already=already, problems=problems, added=added)
 
     @app.patch('/api/spools/<id>')
     def edit_spool(id):

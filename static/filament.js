@@ -3,7 +3,9 @@
 let filament = { spools: [], printers: [], attention: [], settings: {}, recent: {} },
   filamentLoad = 0,
   editingSpool = null, // the spool in the form, or null while adding
-  usageJob = null;
+  usageJob = null,
+  spoolImport = null; // the file being looked through, and what the server found in it
+const openGroups = new Set(); // the groups of identical spools the owner opened
 const filamentOpen = () => document.body.classList.contains('viewing-filament');
 
 // ---------- Opening and leaving ----------
@@ -96,16 +98,63 @@ function spoolCard(s) {
     `<p class="job-meta">${escapeHTML(details.filter(Boolean).join(' · '))}</p></article>`
   );
 }
+// Identical spools share one card: [[spool, …], …] in the order given.
+const groupKey = (s) => [s.label, s.color, s.net_grams].join('|');
+function groupSpools(spools) {
+  const groups = new Map();
+  for (const s of spools) groups.set(groupKey(s), [...(groups.get(groupKey(s)) || []), s]);
+  return [...groups.values()];
+}
+const sumGrams = (spools) => spools.reduce((sum, s) => sum + s.left_grams, 0);
+function groupCard(spools) {
+  if (spools.length === 1) return spoolCard(spools[0]);
+  const [first] = spools,
+    key = groupKey(first),
+    isOpen = openGroups.has(key),
+    loaded = spools.filter((s) => s.printer_id).length,
+    left = sumGrams(spools),
+    total = { left_grams: left, net_grams: first.net_grams * spools.length, low: spools.every((s) => s.low) },
+    rows = spools.map(
+      (s) =>
+        `<li><button data-spool="${escapeHTML(s.id)}">${showGrams(s.left_grams)}</button><small>${escapeHTML(s.finished_at ? 'Used up' : whereIs(s))}</small>${s.low ? '<span class="spool-low">Low</span>' : ''}</li>`
+    );
+  return (
+    `<article class="spool-card${first.finished_at ? ' is-finished' : ''}${isOpen ? ' is-open' : ''}"><div class="spool-title">${spoolDot(first.color)}<button data-group="${escapeHTML(key)}" aria-expanded="${isOpen}">${escapeHTML(first.label)}</button><span class="spool-count">×${spools.length}</span></div>` +
+    `${spoolBar(total)}<p class="spool-left"><strong>${showGrams(left)}</strong> in ${spools.length} spools</p>` +
+    `<p class="job-meta">${loaded ? `${loaded} in a printer` : first.finished_at ? 'Used up' : 'On the shelf'}</p>` +
+    `${isOpen ? `<ul class="spool-group">${rows.join('')}</ul>` : ''}</article>`
+  );
+}
+// Spools that cannot be told apart need only one line in a menu.
+function spoolChoices(spools, chosen) {
+  const seen = new Map();
+  for (const s of spools) {
+    const key = s.printer_id || s.finished_at || s.id === chosen ? s.id : `${groupKey(s)}|${s.left_grams}`;
+    if (seen.has(key)) seen.get(key).count++;
+    else seen.set(key, { spool: s, count: 1 });
+  }
+  return [...seen.values()];
+}
+const rgb = (color) => [1, 3, 5].map((n) => parseInt((color || '').slice(n, n + 2), 16));
+function colorGap(a, b) {
+  const [x, y] = [rgb(a), rgb(b)],
+    gap = Math.hypot(...x.map((v, i) => v - y[i]));
+  return Number.isNaN(gap) ? 999 : gap;
+}
 function slotRow(printer, slot) {
   const spools = plainSpools(),
     loaded = spools.find((s) => s.printer_id === printer.id && s.slot === slot.slot),
-    same = (s) => s.material.toLowerCase() === slot.material.toLowerCase();
-  // Spools of the reported material come first.
-  const choices = [...spools].sort((a, b) => same(b) - same(a) || a.label.localeCompare(b.label));
+    same = (s) => s.material.toLowerCase().startsWith(slot.material.toLowerCase()),
+    gap = (s) => (slot.empty ? 0 : colorGap(s.color, slot.color));
+  // Spools of the reported material come first, nearest color on top.
+  const choices = spoolChoices(
+    [...spools].sort((a, b) => same(b) - same(a) || gap(a) - gap(b) || a.label.localeCompare(b.label)),
+    loaded?.id
+  );
   const reported = slot.empty
     ? 'Empty'
     : [slot.name || slot.material, slot.remaining != null && slot.remaining + '% left'].filter(Boolean).join(' · ');
-  const select = `<select data-slot="${escapeHTML(slot.slot)}" data-slot-printer="${escapeHTML(printer.id)}" aria-label="${escapeHTML('Spool in ' + printer.name + ', ' + slot.label)}"><option value="">${loaded ? 'No spool' : 'Which spool?'}</option><option value="new">Add as a new spool…</option>${choices.map((s) => `<option value="${escapeHTML(s.id)}"${s === loaded ? ' selected' : ''}>${escapeHTML(s.label)} · ${showGrams(s.left_grams)}${s.printer_id && s !== loaded ? ' · in ' + escapeHTML(whereIs(s)) : ''}</option>`).join('')}</select>`;
+  const select = `<select data-slot="${escapeHTML(slot.slot)}" data-slot-printer="${escapeHTML(printer.id)}" aria-label="${escapeHTML('Spool in ' + printer.name + ', ' + slot.label)}"><option value="">${loaded ? 'No spool' : 'Which spool?'}</option><option value="new">Add as a new spool…</option>${choices.map(({ spool: s, count }) => `<option value="${escapeHTML(s.id)}"${s === loaded ? ' selected' : ''}>${escapeHTML(s.label)} · ${showGrams(s.left_grams)}${count > 1 ? ` · ${count} of these` : ''}${s.printer_id && s !== loaded ? ' · in ' + escapeHTML(whereIs(s)) : ''}</option>`).join('')}</select>`;
   return `<li class="slot-row">${spoolDot(slot.empty ? '' : slot.color)}<div class="slot-text"><strong>${escapeHTML(slot.label)}</strong><small>${escapeHTML(reported)}</small></div>${select}</li>`;
 }
 function attentionRow(job) {
@@ -120,7 +169,7 @@ function renderFilament() {
     { settings, recent } = filament,
     tiles = [
       ['Spools', spools.length],
-      ['Filament left', showGrams(spools.reduce((sum, s) => sum + s.left_grams, 0))],
+      ['Filament left', showGrams(sumGrams(spools))],
       ['Running low', spools.filter((s) => s.low).length],
       [`Used, ${recent.days} days`, showGrams(recent.grams)],
       ...(recent.cost == null ? [] : [[`Cost, ${recent.days} days`, showMoney(recent.cost, settings.currency)]]),
@@ -161,7 +210,7 @@ function renderShelf() {
     .filter((s) => !material || s.material === material)
     .filter((s) => words.every((w) => `${s.label} ${s.material} ${s.notes}`.toLowerCase().includes(w)))
     .sort((a, b) => a.label.localeCompare(b.label) || a.left_grams - b.left_grams);
-  $('#spool-grid').innerHTML = shown.map(spoolCard).join('');
+  $('#spool-grid').innerHTML = groupSpools(shown).map(groupCard).join('');
   $('#spool-shelf').hidden = !filament.spools.length;
   $('#filament-empty').hidden = Boolean(filament.spools.length);
   $('#spool-none').hidden = Boolean(shown.length);
@@ -169,7 +218,15 @@ function renderShelf() {
 }
 $('#spool-search').oninput = $('#spool-material').onchange = $('#spool-show').onchange = renderShelf;
 $('#spool-grid').addEventListener('click', (e) => {
-  const button = e.target.closest('[data-spool]');
+  const button = e.target.closest('[data-spool]'),
+    group = e.target.closest('[data-group]')?.dataset.group;
+  if (group) {
+    if (!openGroups.delete(group)) openGroups.add(group);
+    renderShelf();
+    $$('#spool-grid [data-group]')
+      .find((b) => b.dataset.group === group)
+      ?.focus();
+  }
   if (button) openSpool(filament.spools.find((s) => s.id === button.dataset.spool));
 });
 $('#filament-printers').addEventListener('change', async (e) => {
@@ -333,11 +390,15 @@ $('#add-spool').onclick = $('#filament-first').onclick = () => openSpool(null);
 
 // ---------- What one print used ----------
 function usageRow(row = {}) {
-  const spools = filament.spools
-      .filter((s) => !s.finished_at || s.id === row.spool_id)
-      .sort((a, b) => a.label.localeCompare(b.label)),
+  const spools = spoolChoices(
+      filament.spools
+        .filter((s) => !s.finished_at || s.id === row.spool_id)
+        // The ones in a printer are the likeliest.
+        .sort((a, b) => Boolean(b.printer_id) - Boolean(a.printer_id) || a.label.localeCompare(b.label)),
+      row.spool_id
+    ),
     none = row.name && !row.spool_id ? row.name + ' (choose the spool)' : 'Choose the spool…';
-  return `<div class="usage-row" data-row="${escapeHTML(row.id || '')}"><select aria-label="Spool"><option value="">${escapeHTML(none)}</option>${spools.map((s) => `<option value="${escapeHTML(s.id)}"${s.id === row.spool_id ? ' selected' : ''}>${escapeHTML(s.label)} · ${showGrams(s.left_grams)} left</option>`).join('')}</select><label class="usage-grams"><input type="number" min="0" max="20000" step="any" inputmode="decimal" aria-label="Grams used" value="${row.grams ?? ''}"> g</label><button type="button" class="close" data-remove-row aria-label="Remove this spool">×</button></div>`;
+  return `<div class="usage-row" data-row="${escapeHTML(row.id || '')}"><select aria-label="Spool"><option value="">${escapeHTML(none)}</option>${spools.map(({ spool: s, count }) => `<option value="${escapeHTML(s.id)}"${s.id === row.spool_id ? ' selected' : ''}>${escapeHTML(s.label)} · ${showGrams(s.left_grams)} left${count > 1 ? ` · ${count} of these` : ''}</option>`).join('')}</select><label class="usage-grams"><input type="number" min="0" max="20000" step="any" inputmode="decimal" aria-label="Grams used" value="${row.grams ?? ''}"> g</label><button type="button" class="close" data-remove-row aria-label="Remove this spool">×</button></div>`;
 }
 async function openUsage(job) {
   if (!job) return;
@@ -372,6 +433,79 @@ $('#usage-form').onsubmit = async (e) => {
     await (filamentOpen() ? loadFilament() : loadHistory());
   } catch (error) {
     $('#usage-message').textContent = error.message;
+  }
+};
+
+// ---------- Importing a spool list ----------
+function openSpoolImport() {
+  spoolImport = null;
+  $('#spool-import-form').reset();
+  $('#spool-import-found').hidden = true;
+  $('#spool-import-message').textContent = '';
+  $('#spool-import-save').disabled = true;
+  $('#spool-import-save').textContent = 'Import';
+  $('#spool-import-dialog').showModal();
+}
+const manySpools = (n, kind = '') => `${n} ${kind}spool${n === 1 ? '' : 's'}`;
+function renderSpoolImport() {
+  const { items, already, problems } = spoolImport.found,
+    usedUp = items.filter((s) => s.used_up).length,
+    chosen = items.filter((s) => $('#spool-import-used').checked || !s.used_up);
+  $('#spool-import-facts').textContent = [
+    chosen.length ? `${manySpools(chosen.length)}, ${showGrams(sumGrams(chosen))} in all.` : 'Nothing new to add.',
+    already && `${already} already in Forma, left as ${already === 1 ? 'it is' : 'they are'}.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  $('#spool-import-used-row').hidden = !usedUp;
+  $('#spool-import-used-text').textContent = `Also add ${manySpools(usedUp, 'used-up ')}`;
+  $('#spool-import-problems').innerHTML = problems
+    .map((p) => `<li>Line ${p.line} is left out. ${escapeHTML(p.message)}</li>`)
+    .join('');
+  $('#spool-import-list').innerHTML = groupSpools([...chosen].sort((a, b) => a.label.localeCompare(b.label)))
+    .map(
+      (g) =>
+        `<li>${spoolDot(g[0].color)}<span>${escapeHTML(g[0].label)}${g.length > 1 ? ` ×${g.length}` : ''}</span><small>${showGrams(sumGrams(g))}</small></li>`
+    )
+    .join('');
+  $('#spool-import-list').hidden = !chosen.length;
+  $('#spool-import-found').hidden = false;
+  $('#spool-import-save').disabled = !chosen.length;
+  $('#spool-import-save').textContent = chosen.length ? `Add ${manySpools(chosen.length)}` : 'Import';
+  paintLive($('#spool-import-list'));
+}
+$('#import-spools').onclick = $('#filament-first-import').onclick = openSpoolImport;
+$('#spool-import-used').onchange = () => spoolImport && renderSpoolImport();
+$('#spool-import-file').onchange = async (e) => {
+  const [file] = e.target.files;
+  spoolImport = null;
+  $('#spool-import-found').hidden = true;
+  $('#spool-import-save').disabled = true;
+  $('#spool-import-message').textContent = '';
+  if (!file) return;
+  try {
+    const csv = await file.text(),
+      found = await api('/api/spools/import', { method: 'POST', body: JSON.stringify({ csv }) });
+    if (e.target.files[0] !== file) return;
+    spoolImport = { csv, found };
+    renderSpoolImport();
+  } catch (error) {
+    $('#spool-import-message').textContent = error.message;
+  }
+};
+$('#spool-import-form').onsubmit = async (e) => {
+  e.preventDefault();
+  if (!spoolImport) return;
+  const body = { csv: spoolImport.csv, save: true, used_up: $('#spool-import-used').checked };
+  $('#spool-import-save').disabled = true;
+  try {
+    const { added } = await api('/api/spools/import', { method: 'POST', body: JSON.stringify(body) });
+    $('#spool-import-dialog').close();
+    notify(`${manySpools(added)} added`);
+    await loadFilament();
+  } catch (error) {
+    $('#spool-import-message').textContent = error.message;
+    $('#spool-import-save').disabled = false;
   }
 };
 

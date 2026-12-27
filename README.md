@@ -281,6 +281,14 @@ Choose which events to send: finished, failed, paused, a serious printer problem
 
 Open **Filament** in the sidebar (`/filament`) and add your spools: material, brand, color, how much is left and, if you like, the price. Under **Loaded now**, choose which spool is in each AMS slot or toolhead, or use **Add as a new spool** to start from what the printer reports. When a recorded print ends, Forma takes what it used off those spools.
 
+**Bringing in a list you already have.** Choose **Import** and pick the CSV file from [3D Filament Profiles](https://3dfilamentprofiles.com) (**My Spools**, then **Export My Spools (CSV)**). You see what is in the file before anything is saved.
+
+- Spools the site lists as empty are left out unless you tick the box.
+- Importing a newer file later adds only spools that are not in Forma yet. It never changes the ones that are, so prints keep counting. A spool you removed from Forma comes back if the file still lists it.
+- The file has no prices, no Bambu tags and no full-spool size. Forma counts every spool as 1 kg, or as what is left if that is more; correct others by opening the spool.
+
+Identical spools share one card with a count. Click its name to see each one.
+
 **Where the grams come from**, best first:
 
 - **Snapmaker U1:** the slicer's figure for each toolhead, which the printer reports with the file.
