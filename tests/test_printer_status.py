@@ -489,6 +489,19 @@ class ReadOnlyTests(unittest.TestCase):
             broker.close()
 
 
+class ClientFixtureTests(unittest.TestCase):
+    def test_client_fixture_matches_the_server(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            'make_printer_status', ROOT / 'tests/fixtures/make_printer_status.py'
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        saved = json.loads((ROOT / 'tests/fixtures/printer_status.json').read_text())
+        self.assertEqual(saved, json.loads(json.dumps(module.build())), 'Run tests/fixtures/make_printer_status.py')
+
+
 class MonitorTests(unittest.TestCase):
     def test_monitor_follows_printer_changes(self):
         from app import create_app

@@ -1,0 +1,408 @@
+{
+ "printers": [
+  {
+   "id": "h2d",
+   "name": "Bambu Lab H2D",
+   "preset": "h2d",
+   "connection": {
+    "kind": "bambu",
+    "enabled": true,
+    "state": "online",
+    "error": "",
+    "updated_at": "2027-01-15T08:00:00Z",
+    "stale": false
+   },
+   "status": {
+    "state": "RUNNING",
+    "state_label": "Printing",
+    "stage": "Printing",
+    "stage_id": 0,
+    "job": {
+     "name": "Two-colour gear set",
+     "file": "gears.gcode.3mf",
+     "percent": 68,
+     "remaining_minutes": 152,
+     "eta": "2027-01-15T10:32:00Z",
+     "layer": 410,
+     "total_layers": 602
+    },
+    "temperatures": {
+     "nozzles": [
+      {
+       "index": 0,
+       "current": 250,
+       "target": 250,
+       "label": "Right nozzle"
+      },
+      {
+       "index": 1,
+       "current": 158,
+       "target": 220,
+       "label": "Left nozzle"
+      }
+     ],
+     "bed": {
+      "current": 85,
+      "target": 90
+     },
+     "chamber": {
+      "current": 38,
+      "target": 0
+     }
+    },
+    "active_nozzle": 1,
+    "fans": {
+     "part_cooling": 80,
+     "aux": 53,
+     "chamber": 33,
+     "heatbreak": 100
+    },
+    "speed": {
+     "level": 3,
+     "name": "sport",
+     "percent": 124
+    },
+    "wifi_dbm": -61,
+    "lights": [
+     {
+      "name": "Chamber light",
+      "mode": "on",
+      "on": true
+     },
+     {
+      "name": "Work light",
+      "mode": "off",
+      "on": false
+     }
+    ],
+    "nozzles": [
+     {
+      "index": 0,
+      "diameter": 0.4,
+      "type": "Hardened steel"
+     },
+     {
+      "index": 1,
+      "diameter": 0.6,
+      "type": "Hardened steel, high flow"
+     }
+    ],
+    "ams": {
+     "units": [
+      {
+       "id": 0,
+       "name": "AMS A",
+       "humidity_level": 5,
+       "humidity_percent": 18,
+       "temperature": 27.4,
+       "trays": [
+        {
+         "id": 0,
+         "unit": 0,
+         "material": "PLA",
+         "name": null,
+         "color": "#E09A2C",
+         "remaining": 90,
+         "empty": false,
+         "active": false
+        },
+        {
+         "id": 1,
+         "unit": 0,
+         "material": "PLA",
+         "name": null,
+         "color": "#2F9E94",
+         "remaining": 55,
+         "empty": false,
+         "active": true
+        },
+        {
+         "id": 2,
+         "unit": 0,
+         "material": "ABS",
+         "name": null,
+         "color": "#000000",
+         "remaining": 12,
+         "empty": false,
+         "active": false
+        },
+        {
+         "id": 3,
+         "unit": 0,
+         "material": "PLA-CF",
+         "name": null,
+         "color": "#8A7D70",
+         "remaining": 70,
+         "empty": false,
+         "active": false
+        }
+       ]
+      },
+      {
+       "id": 1,
+       "name": "AMS B",
+       "humidity_level": 3,
+       "humidity_percent": 41,
+       "temperature": 25,
+       "trays": [
+        {
+         "id": 0,
+         "unit": 1,
+         "material": "PETG",
+         "name": null,
+         "color": "#6A6FD1",
+         "remaining": 100,
+         "empty": false,
+         "active": false
+        },
+        {
+         "id": 1,
+         "unit": 1,
+         "material": null,
+         "name": null,
+         "color": null,
+         "remaining": null,
+         "empty": true,
+         "active": false
+        },
+        {
+         "id": 2,
+         "unit": 1,
+         "material": "PETG",
+         "name": null,
+         "color": "#CF5A94",
+         "remaining": 64,
+         "empty": false,
+         "active": true
+        },
+        {
+         "id": 3,
+         "unit": 1,
+         "material": null,
+         "name": null,
+         "color": null,
+         "remaining": null,
+         "empty": true,
+         "active": false
+        }
+       ]
+      }
+     ],
+     "external": {
+      "id": 254,
+      "unit": "external",
+      "material": null,
+      "name": null,
+      "color": null,
+      "remaining": 0,
+      "empty": true,
+      "active": false
+     },
+     "active_tray": {
+      "unit": 0,
+      "tray": 1
+     }
+    },
+    "errors": {
+     "print_error": null,
+     "hms": [
+      {
+       "code": "0C00_0300_0003_0008",
+       "module": "Camera and AI monitoring",
+       "severity": "common",
+       "text": "Camera and AI monitoring: common message. Look up this code for what it means and how to fix it.",
+       "url": "https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0C00_0300_0003_0008"
+      }
+     ]
+    },
+    "camera": "rtsp"
+   }
+  },
+  {
+   "id": "p1s",
+   "name": "Bambu Lab P1S",
+   "preset": "p1s",
+   "connection": {
+    "kind": "bambu",
+    "enabled": true,
+    "state": "online",
+    "error": "",
+    "updated_at": "2027-01-15T08:00:00Z",
+    "stale": true
+   },
+   "status": {
+    "state": "PAUSE",
+    "state_label": "Paused",
+    "stage": "Paused: filament ran out",
+    "stage_id": 6,
+    "job": {
+     "name": "Benchy <fast>",
+     "file": "/data/Metadata/plate_1.gcode",
+     "percent": 42,
+     "remaining_minutes": 84,
+     "eta": "2027-01-15T09:24:00Z",
+     "layer": 126,
+     "total_layers": 300
+    },
+    "temperatures": {
+     "nozzles": [
+      {
+       "index": 0,
+       "current": 220.1,
+       "target": 220,
+       "label": "Nozzle"
+      }
+     ],
+     "bed": {
+      "current": 59.8,
+      "target": 60
+     },
+     "chamber": {
+      "current": 31,
+      "target": null
+     }
+    },
+    "active_nozzle": null,
+    "fans": {
+     "part_cooling": 100,
+     "aux": 67,
+     "chamber": 0,
+     "heatbreak": 100
+    },
+    "speed": {
+     "level": 2,
+     "name": "standard",
+     "percent": 100
+    },
+    "wifi_dbm": -48,
+    "lights": [
+     {
+      "name": "Chamber light",
+      "mode": "on",
+      "on": true
+     }
+    ],
+    "nozzles": [
+     {
+      "index": 0,
+      "diameter": 0.4,
+      "type": "Stainless steel"
+     }
+    ],
+    "ams": {
+     "units": [
+      {
+       "id": 0,
+       "name": "AMS A",
+       "humidity_level": 4,
+       "humidity_percent": null,
+       "temperature": 26.1,
+       "trays": [
+        {
+         "id": 0,
+         "unit": 0,
+         "material": "PLA",
+         "name": "PLA Basic",
+         "color": "#F2F2F2",
+         "remaining": 80,
+         "empty": false,
+         "active": false
+        },
+        {
+         "id": 1,
+         "unit": 0,
+         "material": "PLA",
+         "name": "PLA Matte",
+         "color": "#161616",
+         "remaining": 35,
+         "empty": false,
+         "active": true
+        },
+        {
+         "id": 2,
+         "unit": 0,
+         "material": "PETG",
+         "name": "PETG HF",
+         "color": "#D9583B",
+         "remaining": null,
+         "empty": false,
+         "active": false
+        },
+        {
+         "id": 3,
+         "unit": 0,
+         "material": null,
+         "name": null,
+         "color": null,
+         "remaining": null,
+         "empty": true,
+         "active": false
+        }
+       ]
+      }
+     ],
+     "external": {
+      "id": 254,
+      "unit": "external",
+      "material": "TPU",
+      "name": null,
+      "color": "#3D86C9",
+      "remaining": 0,
+      "empty": false,
+      "active": false
+     },
+     "active_tray": {
+      "unit": 0,
+      "tray": 1
+     }
+    },
+    "errors": {
+     "print_error": {
+      "code": "0700_8011",
+      "text": "The printer reported print error 0700_8011."
+     },
+     "hms": [
+      {
+       "code": "0700_0300_0002_0001",
+       "module": "AMS",
+       "severity": "serious",
+       "text": "AMS: serious message. Look up this code for what it means and how to fix it.",
+       "url": "https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0700_0300_0002_0001"
+      }
+     ]
+    },
+    "camera": "jpeg"
+   }
+  },
+  {
+   "id": "h2s",
+   "name": "Bambu Lab H2S",
+   "preset": "h2s",
+   "connection": {
+    "kind": "bambu",
+    "enabled": true,
+    "state": "auth_failed",
+    "error": "The printer refused the access code.",
+    "updated_at": null,
+    "stale": false
+   },
+   "status": null
+  },
+  {
+   "id": "u1",
+   "name": "Snapmaker <U1>",
+   "preset": "u1",
+   "connection": {
+    "kind": "",
+    "enabled": false,
+    "state": "not_configured",
+    "error": "",
+    "updated_at": null,
+    "stale": false
+   },
+   "status": null
+  }
+ ],
+ "now": "2027-01-15T08:00:00Z",
+ "poll_seconds": 3
+}

@@ -221,7 +221,7 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
         if not public_read and request.path != '/api/auth/login':
             authenticated = account.authenticate()
             if not authenticated and not public_auth:
-                if request.path == '/' or request.path.startswith('/models/'):
+                if request.path in ('/', '/printers') or request.path.startswith(('/models/', '/printers/')):
                     return send_from_directory(app.static_folder, 'login.html'), 401
                 return jsonify(error='Sign in to Forma.', login_required=True), 401
         if request.method in ('POST', 'PATCH', 'DELETE'):

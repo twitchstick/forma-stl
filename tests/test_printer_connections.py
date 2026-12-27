@@ -153,6 +153,13 @@ class PrinterConnectionTests(unittest.TestCase):
         self.assertEqual(self.c.get('/api/printers/' + plain + '/camera.mjpeg').status_code, 404)
         self.assertNotIn(SECRET, r.get_data(as_text=True))
 
+    def test_printer_pages_load_the_app(self):
+        for path in ('/printers', '/printers/abc-123'):
+            r = self.c.get(path)
+            self.assertEqual(r.status_code, 200, path)
+            self.assertIn(b'/static/printers.js', r.data)
+            r.close()
+
     def test_connection_test_uses_saved_code_and_never_returns_it(self):
         id = self.add(conn_kind='bambu', host='192.0.2.57', serial='ABC123456', access_code=SECRET)
         calls = []

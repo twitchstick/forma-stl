@@ -3,7 +3,7 @@
 import threading
 from datetime import datetime, timezone
 
-from flask import Response, abort, jsonify, request
+from flask import Response, abort, jsonify, request, send_from_directory
 
 from printer_camera import BOUNDARY, CameraError, CameraHub
 from printer_connections import clean_access_code, clean_host, clean_serial
@@ -29,6 +29,12 @@ def register_printer_live(app, db):
 
     def now_iso():
         return datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+
+    @app.get('/printers')
+    @app.get('/printers/<id>')
+    def printer_pages(id=None):
+        # The dashboard and live printer pages are drawn in the browser; deep links load the app shell.
+        return send_from_directory(app.static_folder, 'index.html')
 
     @app.get('/api/printers/status')
     def all_printer_status():
