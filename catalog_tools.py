@@ -7,6 +7,7 @@ from flask import abort, jsonify, request
 from model_details import cached_details
 from slicers import SLICERS
 from migrations import add_columns
+from printer_connections import add_connection_columns, connection_values, public_printer
 
 
 def text(value, limit=300):
@@ -60,6 +61,13 @@ def register_catalog_tools(app, db, data, library, model, now):
         CREATE TABLE IF NOT EXISTS print_logs(id TEXT PRIMARY KEY,model_id TEXT NOT NULL REFERENCES models(id) ON DELETE CASCADE,printer_id TEXT REFERENCES printers(id) ON DELETE SET NULL,printer_name TEXT NOT NULL DEFAULT '',printed_on TEXT NOT NULL,filament TEXT NOT NULL DEFAULT '',settings TEXT NOT NULL DEFAULT '',result TEXT NOT NULL,notes TEXT NOT NULL DEFAULT '',photo_id TEXT REFERENCES files(id) ON DELETE SET NULL,created_at TEXT NOT NULL);
         ''')
         add_columns(c, 'printers', {'slicer': "TEXT NOT NULL DEFAULT ''", 'preset': "TEXT NOT NULL DEFAULT ''"})
+        add_connection_columns(c)
+
+    def printers_changed():
+        # Live status follows edits at once: start, stop or reconnect a printer's link.
+        monitor = app.extensions.get('printer_monitor')
+        if monitor:
+            monitor.reload()
 
     @app.get('/api/saved-views')
     def views():
@@ -106,7 +114,7 @@ def register_catalog_tools(app, db, data, library, model, now):
     @app.get('/api/printers')
     def printers():
         with db() as c:
-            return jsonify([dict(r) for r in c.execute('SELECT * FROM printers ORDER BY name')])
+            return jsonify([public_printer(r) for r in c.execute('SELECT * FROM printers ORDER BY name')])
 
     def printer_values(p):
         name = text(p.get('name', ''), 100)
@@ -128,13 +136,20 @@ def register_catalog_tools(app, db, data, library, model, now):
 
     @app.post('/api/printers')
     def add_printer():
-        values = printer_values(request.get_json())
+        payload = request.get_json()
+        values = printer_values(payload)
+        conn = connection_values(payload)
         id = str(uuid.uuid4())
         with db() as c:
             c.execute(
-                'INSERT INTO printers(id,name,width,depth,height,nozzle,notes,slicer,preset) VALUES (?,?,?,?,?,?,?,?,?)',
-                (id, *values),
+                'INSERT INTO printers(id,name,width,depth,height,nozzle,notes,slicer,preset,'
+                + ','.join(conn)
+                + ') VALUES (?,?,?,?,?,?,?,?,?'
+                + ',?' * len(conn)
+                + ')',
+                (id, *values, *conn.values()),
             )
+        printers_changed()
         return jsonify(id=id), 201
 
     @app.patch('/api/printers/<id>')
@@ -143,11 +158,18 @@ def register_catalog_tools(app, db, data, library, model, now):
             old = c.execute('SELECT * FROM printers WHERE id=?', (id,)).fetchone()
             if not old:
                 abort(404)
-            values = printer_values({**dict(old), **request.get_json()})
+            payload = request.get_json()
+            if not isinstance(payload, dict):
+                raise ValueError('Send the printer as an object.')
+            values = printer_values({**dict(old), **payload})
+            conn = connection_values(payload, dict(old))
             c.execute(
-                'UPDATE printers SET name=?,width=?,depth=?,height=?,nozzle=?,notes=?,slicer=?,preset=? WHERE id=?',
-                (*values, id),
+                'UPDATE printers SET name=?,width=?,depth=?,height=?,nozzle=?,notes=?,slicer=?,preset=?,'
+                + ','.join(k + '=?' for k in conn)
+                + ' WHERE id=?',
+                (*values, *conn.values(), id),
             )
+        printers_changed()
         return jsonify(ok=True)
 
     @app.delete('/api/printers/<id>')
@@ -155,6 +177,7 @@ def register_catalog_tools(app, db, data, library, model, now):
         with db() as c:
             if not c.execute('DELETE FROM printers WHERE id=?', (id,)).rowcount:
                 abort(404)
+        printers_changed()
         return jsonify(ok=True)
 
     @app.get('/api/models/<id>/details')

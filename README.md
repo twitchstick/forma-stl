@@ -126,7 +126,7 @@ The Unraid template also caps the whole container with `--memory=3g` in Extra Pa
 
 ## Backups and recovery
 
-In **Library settings**, download a full backup. It contains a consistent SQLite snapshot and all uploaded files. Existing read-only share files remain on the share and must be backed up separately. A JSON export contains catalog metadata only.
+In **Library settings**, download a full backup. It contains a consistent SQLite snapshot and all uploaded files. Existing read-only share files remain on the share and must be backed up separately. A JSON export contains catalog metadata only. The full backup's database also holds the access codes of printers you connected for live status (they are needed to reach the printer), so keep backups private; the JSON catalog export never includes them.
 
 To restore: stop the container, preserve a copy of its current appdata, extract `forma.sqlite3` and `files/` from the backup into an **empty** appdata directory, then restart with the same `/data` and `/library` mappings. Backups contain absolute container paths; keep these mappings unchanged. Do not mix a restored database with old SQLite `-wal` or `-shm` files. When an update changes the database, Forma first saves a copy in `/data/backups` (the five most recent are kept). To undo an update, stop the container, replace `forma.sqlite3` with the newest copy, and run the previous image. Images and files scanned from your model share remain linked to their original locations. Moving or renaming those original files breaks those links.
 
