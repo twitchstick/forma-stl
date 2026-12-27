@@ -1,9 +1,12 @@
 'use strict';
 const loginForm = document.querySelector('#login-form'),
   loginMessage = document.querySelector('#login-message');
-// After signing in, return to the library or the model page that asked for sign-in.
+// After signing in, return to the page that asked for sign-in, such as a scanned spool label.
 function appPath(path) {
-  return path === '/' || /^\/models\/[A-Za-z0-9-]+$/.test(path);
+  return (
+    ['/', '/printers', '/projects', '/history', '/filament', '/filament/labels'].includes(path) ||
+    /^\/(models|printers|s)\/[A-Za-z0-9-]+$/.test(path)
+  );
 }
 function loginDestination() {
   const next = new URLSearchParams(location.search).get('next');

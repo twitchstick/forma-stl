@@ -171,6 +171,13 @@ class LibraryTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 401)
             self.assertEqual(self.client.get('/static/app.js').status_code, 401)
 
+    def test_every_page_asks_a_signed_out_visitor_to_sign_in(self):
+        with patch.dict(os.environ, {'FORMA_PASSWORD': 'test-password'}):
+            for path in ('/', '/projects', '/printers', '/history', '/filament', '/filament/labels', '/s/7e2dd8a2'):
+                with self.subTest(path), self.client.get(path) as response:
+                    self.assertEqual(response.status_code, 401)
+                    self.assertIn(b'login-form', response.data)
+
     def test_manual_import_matches_folder_watcher(self):
         folder = self.library / 'Planter'
         folder.mkdir()
