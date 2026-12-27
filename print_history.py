@@ -790,6 +790,8 @@ def register_print_history(app, db, data):
             used = filament.total_used(
                 c, 'u.job_id IN (SELECT j.id FROM print_jobs j WHERE ' + ' AND '.join(where) + ')', args
             )
+            energy = app.extensions['energy']
+            used |= energy.total_used(c, ' AND '.join(where), args)
             result = request.args.get('result', '')
             if result:
                 if result not in END_STATES + ('open',):
@@ -806,6 +808,7 @@ def register_print_history(app, db, data):
                 (*args, limit + 1, offset),
             ).fetchall()
             usage = filament.usage_of(c, [r['id'] for r in rows[:limit]]) if rows else {}
+            power = energy.usage_of(c, [r['id'] for r in rows[:limit]])
             currency = filament.settings(c)['currency']
         jobs = []
         for row in rows[:limit]:
@@ -813,6 +816,7 @@ def register_print_history(app, db, data):
             for key in ('task', 'log_id', 'last_seen_at', 'counted', 'feeds', 'weighed'):
                 del job[key]
             job['usage'] = usage[job['id']]
+            job['energy'] = power.get(job['id'])
             job['filaments'] = json.loads(job['filaments'])
             job['approx'], job['photo'] = bool(job['approx']), bool(job['photo'])
             end = epoch(job['ended_at']) if job['ended_at'] else time.time()

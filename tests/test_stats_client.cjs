@@ -56,7 +56,7 @@ const print = (id, more) => ({
     return response([]);
   };
   w.eval(
-    ['app', 'catalog', 'projects', 'printers', 'history', 'filament', 'stats']
+    ['app', 'catalog', 'projects', 'printers', 'history', 'filament', 'energy', 'stats']
       .map((f) => fs.readFileSync(path.join(root, 'static', f + '.js'), 'utf8'))
       .join('\n;\n') + '\n;window.stats = { statsPeriods, addUp, axisTicks, csvCell, statsSheet };'
   );
@@ -143,10 +143,10 @@ const print = (id, more) => ({
   const columns = $$('#stats-results .chart-column');
   assert.equal(columns.length, 30);
   assert.deepEqual(
-    [...columns[28].querySelectorAll('span')].map((s) => [s.className, s.style.flexGrow]),
+    [...columns[28].querySelectorAll('span')].map((s) => [s.className, Math.round(s.style.flexGrow)]),
     [
-      ['fill-failed', '1'],
-      ['fill-success', '2'],
+      ['fill-failed', 33],
+      ['fill-success', 67],
     ]
   );
   assert.equal(columns[28].querySelector('.chart-stack').style.height, '100%');
@@ -160,14 +160,16 @@ const print = (id, more) => ({
   press('Escape');
   assert.equal(tip().hidden, true);
   $('#stats-measure [data-measure=cost]').click();
-  assert.equal($('#stats-filament-title').textContent, 'Filament cost');
+  assert.equal($('#stats-filament-title').textContent, 'Cost');
+  assert.equal($('#stats-cost-legend').hidden, true); // no electricity, so nothing to tell apart
+  assert.equal($('#stats-measure [data-measure=kwh]').hidden, true);
   assert.equal($('#stats-filament .chart-axis span').textContent, '$0');
   $('#stats-measure [data-measure=grams]').click();
   assert.equal($('#stats-filament-title').textContent, 'Filament used');
 
   // ---------- Lists ----------
   assert.equal($$('#stats-printer-rows tr').length, 2);
-  assert.match($$('#stats-printer-rows tr')[1].textContent, /^Gone30m10%40 g\$0\.80$/);
+  assert.match($$('#stats-printer-rows tr')[1].textContent, /^Gone30m10%40 g—\$0\.80$/);
   assert.match($('#stats-model-list li').textContent, /Lamp.*4h · 175 g · \$3\.002×/);
   assert.equal($('#stats-model-list a').getAttribute('href'), '/models/m1');
   assert.equal($$('#stats-filament-list li').length, 3);
@@ -182,6 +184,47 @@ const print = (id, more) => ({
   assert.equal(requests.length, before);
   $('#stats-printer').value = '';
   $('#stats-printer').onchange();
+
+  // ---------- Electricity ----------
+  const power = (kwh, energy_cost, more) => ({ kwh, energy_cost, energy_approx: false, ...more });
+  assert.equal($('#stats').classList.contains('has-power'), false);
+  await load([
+    print('a', { ...power(0.5, 0.1), usage: [use('PLA', 100, 2)] }),
+    print('b', power(1.5, 0.3)),
+    print('c', { ...power(null, null), usage: [use('PLA', 100, 4)] }),
+  ]);
+  assert.equal(tiles()['Electricity · 2 kWh'], '$0.40');
+  assert.equal(tiles()['Filament cost'], '$6.00');
+  assert.equal(tiles()['Cost per print'], '$3.20'); // $3.00 of filament and $0.20 of electricity on average
+  assert.match(
+    $('#stats-note').textContent,
+    /\$3\.00 of filament \(known for 2 of 3.*\$0\.20 of electricity \(known for 2\)/
+  );
+  assert.equal($('#stats').classList.contains('has-power'), true);
+  assert.match($('#stats-printer-rows tr').textContent, /200 g2 kWh\$6\.40$/);
+  $('#stats-measure [data-measure=cost]').click();
+  assert.equal($('#stats-cost-legend').hidden, false);
+  assert.deepEqual(
+    [...$$('#stats-filament .chart-column')[28].querySelectorAll('span')].map((x) => x.className),
+    ['fill-power', 'fill-filament']
+  );
+  for (const key of ['End', 'ArrowLeft']) $('#stats-filament').dispatchEvent(new w.KeyboardEvent('keydown', { key }));
+  assert.match($('#stats-filament .chart-tip').textContent, /\$6\.00 filament\$0\.40 electricity\$6\.40 together/);
+  $('#stats-measure [data-measure=kwh]').click();
+  // A day of less than 1 kWh still stands on the baseline.
+  await load([print('a', power(0.02, 0.01))]);
+  assert.equal($$('#stats-filament .chart-column')[28].querySelector('span').style.flexGrow, '100');
+  assert.equal($('#stats-filament-title').textContent, 'Electricity used');
+  await load([print('a', power(0.02, null))]);
+  assert.equal(tiles().Electricity, '0.02 kWh');
+  assert.equal('Cost per print' in tiles(), false);
+  data = { ...data, energy_problem: 'Can’t reach it.' };
+  $('#stats-period').onchange();
+  await settle();
+  assert.match($('#stats-energy-problem').textContent, /isn’t updating. Can’t reach it/);
+  await load(prints);
+  assert.equal($('#stats-energy-problem').hidden, true);
+  $('#stats-measure [data-measure=grams]').click();
 
   // ---------- Requests ----------
   $('#stats-period').value = 'months';
@@ -213,12 +256,18 @@ const print = (id, more) => ({
       ended_at: '2026-07-01T05:30:00Z',
       printer: 'P1S',
       usage: [use('PLA', 12.34, 0.255)],
+      kwh: 0.1234,
+      energy_cost: 0.021,
+      energy_approx: true,
     }),
     print('b', { usage: [use('PETG', 50, 1), use('ABS', 25, null)] }),
   ]).split('\r\n');
   assert.equal(lines.length, 4);
-  assert.equal(lines[1], "2026-06-30 23:30,2026-07-01 01:30,120,P1S,'=1+1,,,Finished,PLA 12.3 g,12.3,0.26,USD,,,");
-  assert.match(lines[2], /,75,,,,,$/); // the weight is known, the whole cost is not
+  assert.equal(
+    lines[1],
+    "2026-06-30 23:30,2026-07-01 01:30,120,P1S,'=1+1,,,Finished,PLA 12.3 g,12.3,0.26,0.123,0.021,USD,yes,,"
+  );
+  assert.match(lines[2], /,75,,,,,,,$/); // the weight is known, the whole cost is not
 
   // ---------- Moving between pages ----------
   const pages = [

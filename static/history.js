@@ -12,6 +12,7 @@ const HISTORY_PAGE = 50;
 let historyJobs = [],
   historyMore = false,
   historyLoad = 0,
+  historyCurrency = 'USD',
   editingJob = null;
 const historyOpen = () => document.body.classList.contains('viewing-history');
 const isRunning = (job) => job.state === 'printing' || job.state === 'paused';
@@ -115,6 +116,8 @@ function jobDay(iso) {
 const clockTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const showGrams = (n) => (n >= 1000 ? (n / 1000).toFixed(2).replace(/\.?0+$/, '') + ' kg' : n < 10 ? Number(n.toFixed(1)) + ' g' : Math.round(n) + ' g');
 const showMoney = (n, currency) => new Intl.NumberFormat([], { style: 'currency', currency: currency || 'USD' }).format(n);
+const jobEnergy = (e) =>
+  (e.approx ? 'about ' : '') + showEnergy(e.kwh) + (e.cost == null ? '' : ' · ' + showMoney(e.cost, historyCurrency));
 function filamentList(job) {
   // What it used, once that is known; until then what fed it.
   return (job.usage?.length ? job.usage : job.filaments || [])
@@ -163,6 +166,13 @@ function renderHistory(summary) {
   ];
   if (summary.grams) tiles.push(['Filament', showGrams(summary.grams)]);
   if (summary.cost != null) tiles.push(['Filament cost', showMoney(summary.cost, summary.currency)]);
+  if (summary.kwh != null)
+    tiles.push(
+      summary.energy_cost == null
+        ? ['Electricity', showEnergy(summary.kwh)]
+        : [`Electricity · ${showEnergy(summary.kwh)}`, showMoney(summary.energy_cost, summary.currency)]
+    );
+  historyCurrency = summary.currency;
   $('#history-summary').innerHTML = tiles
     .map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHTML(String(v))}</dd></div>`)
     .join('');
@@ -228,6 +238,7 @@ function openJob(job) {
     ['Ended', job.ended_at ? escapeHTML((job.approx ? 'about ' : '') + when(job.ended_at)) : 'Still printing'],
     ['Time', escapeHTML(jobTime(job))],
     ['Filament', filamentList(job) || 'Not reported'],
+    ['Electricity', job.energy ? escapeHTML(jobEnergy(job.energy)) : ''],
     ['Plate', escapeHTML([job.project_name, job.plate_title || (job.plate_number && 'Plate ' + job.plate_number)].filter(Boolean).join(' · '))],
     ['Error', escapeHTML(job.error)],
   ];

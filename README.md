@@ -27,6 +27,7 @@ A personal, self-hosted STL library for Unraid with dark, light and system appea
 - **Print history and alerts**: every print on a connected printer is recorded with its result, time, filament and a last camera picture, ticks off its plate in your projects, and can alert your phone (ntfy) or Discord.
 - **Filament**: a list of your spools with what is left on each. Finished prints come off the right spool, with the cost, and Forma warns you when one runs low.
 - **Stats**: prints and success rate over time, hours per printer, filament used and what prints cost, for any period, with a spreadsheet export.
+- **Electricity**: reads smart plugs through Home Assistant to show what each print used and cost.
 - Account settings with password changes, profile pictures, display names and browser session management. Core catalog features need no cloud account or API key.
 
 **Website imports are best effort.** Some model sites block automated requests or require sign-in. In that case, save the source URL and enter the title and photo manually. Link imports do not download STL files, bypass access controls, or synchronize accounts. Upload files you have downloaded yourself. STL files generally do not contain product photos; Forma keeps images from source pages, uploads, or neighboring files in your model folder.
@@ -137,7 +138,7 @@ The Unraid template also caps the whole container with `--memory=3g` in Extra Pa
 
 ## Backups and recovery
 
-In **Library settings**, download a full backup. It contains a consistent SQLite snapshot and all uploaded files. Existing read-only share files remain on the share and must be backed up separately. A JSON export contains catalog metadata only. The full backup also holds print photos, the access codes of printers you connected for live status, and any Discord webhook or ntfy token you saved for alerts, so keep backups private; the JSON catalog export never includes them.
+In **Library settings**, download a full backup. It contains a consistent SQLite snapshot and all uploaded files. Existing read-only share files remain on the share and must be backed up separately. A JSON export contains catalog metadata only. The full backup also holds print photos, the access codes of printers you connected for live status, any Discord webhook or ntfy token you saved for alerts, and your Home Assistant access token, so keep backups private; the JSON catalog export never includes them.
 
 To restore: stop the container, preserve a copy of its current appdata, extract `forma.sqlite3` and `files/` from the backup into an **empty** appdata directory, then restart with the same `/data` and `/library` mappings. Backups contain absolute container paths; keep these mappings unchanged. Do not mix a restored database with old SQLite `-wal` or `-shm` files. When an update changes the database, Forma first saves a copy in `/data/backups` (the five most recent are kept). To undo an update, stop the container, replace `forma.sqlite3` with the newest copy, and run the previous image. Images and files scanned from your model share remain linked to their original locations. Moving or renaming those original files breaks those links.
 
@@ -284,12 +285,12 @@ For a screenshot or development preview without printers, start Forma with `FORM
 
 Prints started from MakerWorld are often named after the print profile instead of the model. Link one of them to its model in **Print history**: that ticks off its plate, and Forma recognizes the name from then on.
 
-**Stats.** Open **Stats** in the sidebar (`/stats`) for the last 30 days, 13 weeks, 12 months or all time, for every printer or one. It shows prints by result, filament used by weight or cost, a comparison of your printers, and what you use and print most. Point at a column, or use the arrow keys, to read its numbers; **All the numbers by date** lists them as a table.
+**Stats.** Open **Stats** in the sidebar (`/stats`) for the last 30 days, 13 weeks, 12 months or all time, for every printer or one. It shows prints by result, filament and [electricity](#electricity) used and their cost, a comparison of your printers, and what you use and print most. Point at a column, or use the arrow keys, to read its numbers; **All the numbers by date** lists them as a table.
 
 - Only prints that have ended and that Forma recorded from a connected printer count. Prints you typed in yourself on a model's page have no time or weight and are left out. A print counts on the day it started.
-- **Cost per print** is the average of prints whose filament all has a weight and a price. The page says how many that is.
+- **Cost per print** is the average filament cost of prints whose filament all has a weight and a price, plus the average electricity cost of prints where that is known. The page says how many prints each average is based on.
 - **Lost to failed prints** is the filament failed prints used. Cancelled prints are not included.
-- **Export spreadsheet** saves the prints of the chosen period and printer as a CSV file for Excel, Numbers or Google Sheets, one line per print. The cost stays empty when part of it is unknown.
+- **Export spreadsheet** saves the prints of the chosen period and printer as a CSV file for Excel, Numbers or Google Sheets, one line per print. The filament cost stays empty when part of it is unknown.
 
 **Alerts.** Under **Settings → Alerts**, add one or both destinations and use **Save and send a test**:
 
@@ -297,6 +298,23 @@ Prints started from MakerWorld are often named after the print profile instead o
 - **Discord**: paste a channel's webhook address.
 
 Choose which events to send: finished, failed, paused, a serious printer problem, a spool that runs low, or a new roll Forma can't identify. Cancelling a print yourself sends nothing. Alerts contain the printer's name, the print's name, times, error codes and, unless you turn it off, a camera photo. Nothing is sent anywhere until you add a destination. The Discord address and ntfy token are write-only like the printer access codes: the app never shows them again, but the full backup contains them.
+
+## Electricity
+
+If your printers are on smart plugs that Home Assistant already reads, Forma can show what each print used and cost. Open **Settings → Electricity**, or **Electricity** on the Stats page.
+
+1. In Home Assistant, click your name at the bottom left, open **Security**, and create a **long-lived access token**.
+2. Paste it into Forma with Home Assistant's address, such as `http://192.168.1.10:8123`, and choose **Connect**. If a name such as `homeassistant.local` can't be found from the container, use the IP address.
+3. Choose each printer's plug, enter the price of one kWh from your bill, and **Save**.
+
+- **Which sensor:** the one that counts total energy (kWh, Wh or MWh). Sensors that restart each day work too. A plug that shows only watts needs Home Assistant's *Integral* helper to turn them into energy first.
+- **How it works:** ten minutes after a print ends, Forma asks Home Assistant what the plug's meter read when the print started and ended. Nothing is lost if either one restarts, or if Home Assistant is off for a while.
+- **Recent prints:** with **Fill in recent prints** on, Forma also measures prints from before you chose the plug, as far back as Home Assistant keeps its history (10 days unless you changed it). Turn it off if the plug was on something else.
+- **No plug, or older prints:** enter the printer's usual watts and Forma estimates from the print time. Estimates are marked "about".
+- **Everything on the plug counts,** including a filament dryer or light. Two printers can't share a plug.
+- **Price:** each print keeps the price it was recorded at. Tick **Use this price for past prints too** to change them all.
+
+**The access token** can control your home, because Home Assistant has no read-only tokens. Forma only ever sends requests that read, only to the address you connected, and never follows a redirect elsewhere. The token is stored like the printer access codes: the app never shows it again, but the full backup contains it. To limit it further, create the token as a Home Assistant user who is not an administrator. Over `http://` the token crosses your network unencrypted. If it leaks, delete it in Home Assistant.
 
 ## Filament
 

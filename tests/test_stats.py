@@ -53,7 +53,7 @@ class StatsTests(unittest.TestCase):
         return r.json
 
     def test_nothing_recorded_yet(self):
-        self.assertEqual(self.stats(), {'prints': [], 'currency': 'USD', 'recorded': False})
+        self.assertEqual(self.stats(), {'prints': [], 'currency': 'USD', 'recorded': False, 'energy_problem': ''})
 
     def test_time_filament_and_names_of_each_print(self):
         self.job('a', '2026-12-01T10:00:00+00:00', '2026-12-01T12:30:00.5+00:00', approx=1)

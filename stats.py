@@ -1,4 +1,4 @@
-"""The numbers behind the Stats page: every finished print with its time, filament and cost.
+"""The numbers behind the Stats page: every finished print with its time, filament, electricity and cost.
 
 The page adds these up itself, because only the browser knows where the owner's days begin.
 """
@@ -37,9 +37,11 @@ def register_stats(app, db):
         with db() as c:
             jobs = c.execute(
                 'SELECT j.id,j.name,j.printer_id,COALESCE(r.name,j.printer_name) AS printer,j.model_id,'
-                'm.title AS model,pr.name AS project,j.state,j.started_at,j.ended_at,j.approx,j.error,j.notes '
+                'm.title AS model,pr.name AS project,j.state,j.started_at,j.ended_at,j.approx,j.error,j.notes,'
+                'x.kwh,x.cost AS energy_cost,COALESCE(x.approx,0) AS energy_approx '
                 'FROM print_jobs j LEFT JOIN printers r ON j.printer_id=r.id LEFT JOIN models m ON j.model_id=m.id '
                 'LEFT JOIN plates pl ON j.plate_id=pl.id LEFT JOIN projects pr ON pl.project_id=pr.id '
+                'LEFT JOIN print_energy x ON x.job_id=j.id '
                 f'WHERE {ended} ORDER BY j.started_at,j.id',
                 args,
             ).fetchall()
@@ -57,8 +59,9 @@ def register_stats(app, db):
         prints = []
         for row in jobs:
             job = dict(row)
-            job['approx'] = bool(job['approx'])
+            job['approx'], job['energy_approx'] = bool(job['approx']), bool(job['energy_approx'])
             job['minutes'] = max(0, round((epoch(job['ended_at']) - epoch(job['started_at'])) / 60))
             job['usage'] = used.get(job['id'], [])
             prints.append(job)
-        return jsonify(prints=prints, currency=currency, recorded=recorded)
+        problem = app.extensions['energy'].problem
+        return jsonify(prints=prints, currency=currency, recorded=recorded, energy_problem=problem)

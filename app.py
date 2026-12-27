@@ -30,6 +30,7 @@ from projects import register_projects
 from printer_status import PrinterMonitor
 from printers_live import register_printer_live
 from alerts import register_alerts
+from energy import register_energy
 from print_history import PHOTO_FOLDER, register_print_history
 from slicers import register_slicers
 from spools import register_filament
@@ -539,6 +540,7 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
     register_alerts(app, db)
     register_filament(app, db)
     register_print_history(app, db, data)
+    register_energy(app, db)
     register_stats(app, db)
 
     @app.get('/api/watch')
@@ -784,6 +786,7 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
         app.extensions['printer_monitor'].start()
         app.extensions['alerts'].start()
         app.extensions['print_recorder'].start()
+        app.extensions['energy'].start()
     return app
 
 

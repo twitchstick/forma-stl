@@ -115,7 +115,11 @@ function addUp(prints) {
     cancelled: 0,
     minutes: 0,
     grams: 0,
-    cost: null,
+    cost: null, // filament and electricity together, as far as known
+    filamentCost: null,
+    kwh: null,
+    powerCost: null,
+    powered: 0,
     weighed: 0,
     priced: 0,
     pricedCost: 0,
@@ -130,12 +134,18 @@ function addUp(prints) {
     if (p.state === 'failed') t.lost += grams;
     const known = p.usage.filter((u) => u.cost != null),
       cost = known.reduce((sum, u) => sum + u.cost, 0);
-    if (known.length) t.cost = (t.cost || 0) + cost;
+    if (known.length) t.filamentCost = (t.filamentCost || 0) + cost;
+    if (p.kwh != null) t.kwh = (t.kwh || 0) + p.kwh;
+    if (p.energy_cost != null) {
+      t.powerCost = (t.powerCost || 0) + p.energy_cost;
+      t.powered++;
+    }
     if (known.length && known.length === p.usage.length) {
       t.priced++;
       t.pricedCost += cost;
     }
   }
+  if (t.filamentCost != null || t.powerCost != null) t.cost = (t.filamentCost || 0) + (t.powerCost || 0);
   const judged = t.success + t.failed;
   t.rate = judged ? Math.round((100 * t.success) / judged) : null;
   return t;
@@ -151,6 +161,7 @@ function groupPrints(prints, key) {
 }
 const statsMoney = (n) => (n == null ? '—' : showMoney(n, statsData.currency));
 const statsGrams = (n) => (n ? showGrams(n) : '—');
+const statsPower = (n) => (n == null ? '—' : showEnergy(n));
 const statsRate = (t) => (t.rate == null ? '—' : t.rate + '%');
 const statsTime = (minutes) =>
   minutes >= 6000 ? Math.round(minutes / 60).toLocaleString() + 'h' : liveDuration(minutes);
@@ -226,13 +237,15 @@ function drawColumns(chart, { spans, series, values, whole, tick, rows, label })
           ]
             .reverse()
             .filter((s) => values[n][s.key])
-            .map((s) => `<span class="fill-${s.key}" data-grow="${values[n][s.key]}"></span>`)
+            .map((s) => `<span class="fill-${s.key}" data-grow="${(100 * values[n][s.key]) / totals[n]}"></span>`)
             .join('')}</div>${(spans.length - 1 - n) % every ? '' : `<small>${escapeHTML(span.label)}</small>`}</div>`
       )
       .join('')}</div></div><div class="chart-tip" role="status" hidden></div>`;
   // The page's security policy allows no inline styles in HTML, so sizes are set here.
+  chart.querySelector('.chart-axis').style.minWidth = Math.max(...ticks.map((t) => tick(t).length)) + 'ch';
   chart.querySelectorAll('[data-at]').forEach((el) => (el.style.bottom = el.dataset.at * 100 + '%'));
   chart.querySelectorAll('[data-height]').forEach((el) => (el.style.height = el.dataset.height * 100 + '%'));
+  // Shares of 100, because shares that add up to less than 1 would not fill the column.
   chart.querySelectorAll('[data-grow]').forEach((el) => (el.style.flexGrow = el.dataset.grow));
 
   const columns = [...chart.querySelectorAll('.chart-column')],
@@ -306,17 +319,23 @@ function drawResults(spans, sums) {
     ],
   });
 }
-function drawFilament(spans, sums, total) {
-  const cost = statsMeasure === 'cost' && total.cost != null;
-  $('#stats-measure').hidden = total.cost == null;
-  $$('#stats-measure button').forEach((b) =>
-    b.setAttribute('aria-pressed', String((b.dataset.measure === 'cost') === cost))
-  );
-  $('#stats-filament-title').textContent = cost ? 'Filament cost' : 'Filament used';
-  $('#stats-filament-empty').hidden = Boolean(total.grams);
-  $('#stats-filament').hidden = !total.grams;
-  if (!total.grams) return;
-  const most = Math.max(...sums.map((s) => s.grams)),
+function drawUse(spans, sums, total) {
+  // Only offer what there is something to show of.
+  const has = { grams: Boolean(total.grams), kwh: total.kwh != null, cost: total.cost != null },
+    measure = has[statsMeasure] ? statsMeasure : Object.keys(has).find((k) => has[k]),
+    both = measure === 'cost' && total.filamentCost != null && total.powerCost != null;
+  $$('#stats-measure button').forEach((b) => {
+    b.hidden = !has[b.dataset.measure];
+    b.setAttribute('aria-pressed', String(b.dataset.measure === measure));
+  });
+  $('#stats-measure').hidden = Object.values(has).filter(Boolean).length < 2;
+  $('#stats-cost-legend').hidden = !both;
+  const title = { kwh: 'Electricity used', cost: 'Cost' }[measure] || 'Filament used';
+  $('#stats-filament-title').textContent = title;
+  $('#stats-filament-empty').hidden = Boolean(measure);
+  $('#stats-filament').hidden = !measure;
+  if (!measure) return;
+  const most = Math.max(...sums.map((s) => s[measure] || 0)),
     whole = new Intl.NumberFormat([], {
       style: 'currency',
       currency: statsData.currency,
@@ -325,15 +344,48 @@ function drawFilament(spans, sums, total) {
     });
   drawColumns($('#stats-filament'), {
     spans,
-    series: [{ key: 'amount', name: 'Filament' }],
-    values: sums.map((s) => ({ amount: cost ? s.cost : s.grams })),
-    // One unit for the whole axis.
-    tick: (n) => (cost ? whole.format(n) : !n ? '0' : most >= 1000 ? Number((n / 1000).toFixed(2)) + ' kg' : n + ' g'),
-    label: (cost ? 'Filament cost' : 'Filament used') + ' over time. Use the arrow keys to read each column.',
-    rows: (n) => [
-      [sums[n].grams ? showGrams(sums[n].grams) : '0 g', 'filament'],
-      ...(sums[n].cost == null ? [] : [[statsMoney(sums[n].cost), 'cost']]),
+    series: [
+      { key: 'filament', name: 'Filament' },
+      { key: 'power', name: 'Electricity' },
     ],
+    values: sums.map((s) =>
+      measure === 'cost'
+        ? { filament: s.filamentCost, power: s.powerCost }
+        : measure === 'kwh'
+          ? { power: s.kwh }
+          : { filament: s.grams }
+    ),
+    // One unit for the whole axis.
+    tick: (n) =>
+      measure === 'cost'
+        ? whole.format(n)
+        : !n
+          ? '0'
+          : measure === 'kwh'
+            ? n + ' kWh'
+            : most >= 1000
+              ? Number((n / 1000).toFixed(2)) + ' kg'
+              : n + ' g',
+    label: title + ' over time. Use the arrow keys to read each column.',
+    rows: (n) => {
+      const s = sums[n];
+      if (measure === 'cost')
+        return [
+          ...(both
+            ? [
+                [statsMoney(s.filamentCost), 'filament', 'filament'],
+                [statsMoney(s.powerCost), 'electricity', 'power'],
+              ]
+            : []),
+          [statsMoney(s.cost), both ? 'together' : 'cost'],
+        ];
+      const used = measure === 'kwh' ? statsPower(s.kwh || 0) : s.grams ? showGrams(s.grams) : '0 g',
+        cost = measure === 'kwh' ? s.powerCost : s.filamentCost;
+      return [
+        [used, measure === 'kwh' ? 'electricity' : 'filament'],
+        ...(cost == null ? [] : [[statsMoney(cost), 'cost']]),
+      ];
+    },
   });
 }
 
@@ -345,19 +397,32 @@ function drawTiles(total) {
     ['Print time', statsTime(total.minutes)],
     ['Filament', statsGrams(total.grams)],
   ];
-  if (total.cost != null) tiles.push(['Filament cost', statsMoney(total.cost)]);
-  if (total.priced) tiles.push(['Cost per print', statsMoney(total.pricedCost / total.priced)]);
+  if (total.filamentCost != null) tiles.push(['Filament cost', statsMoney(total.filamentCost)]);
+  if (total.kwh != null)
+    tiles.push(
+      total.powerCost == null
+        ? ['Electricity', statsPower(total.kwh)]
+        : [`Electricity · ${statsPower(total.kwh)}`, statsMoney(total.powerCost)]
+    );
+  // Few prints may have both numbers, so each average comes from the prints that have it.
+  const filament = total.priced ? total.pricedCost / total.priced : null,
+    power = total.powered ? total.powerCost / total.powered : null;
+  if (filament != null || power != null) tiles.push(['Cost per print', statsMoney((filament || 0) + (power || 0))]);
   if (total.lost) tiles.push(['Lost to failed prints', showGrams(total.lost)]);
-  $('#stats-tiles').innerHTML = tiles.map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHTML(v)}</dd></div>`).join('');
+  $('#stats-tiles').innerHTML = tiles
+    .map(([k, v]) => `<div><dt>${escapeHTML(k)}</dt><dd>${escapeHTML(v)}</dd></div>`)
+    .join('');
   // Say what the money is based on, or a missing price looks like a cheap print.
   const missing = total.prints - total.priced;
-  $('#stats-note').hidden = !missing || !total.prints;
+  $('#stats-note').hidden = !total.prints || (!missing && power == null);
   $('#stats-note').innerHTML =
-    (total.priced
-      ? `The full cost is known for ${total.priced} of ${total.prints} prints. The rest are missing a filament weight or a spool price.`
-      : 'To see what prints cost, add a price to your spools.') +
-    ' <button class="text-button" id="stats-to-filament">Go to Filament</button>';
-  $('#stats-to-filament').onclick = () => openFilament();
+    (power != null && filament != null
+      ? `Cost per print is ${statsMoney(filament)} of filament (known for ${total.priced} of ${total.prints} prints) plus ${statsMoney(power)} of electricity (known for ${total.powered}).`
+      : total.priced
+        ? `The full cost is known for ${total.priced} of ${total.prints} prints. The rest are missing a filament weight or a spool price.`
+        : 'To see what filament costs, add a price to your spools.') +
+    (missing ? ' <button class="text-button" id="stats-to-filament">Go to Filament</button>' : '');
+  if (missing) $('#stats-to-filament').onclick = () => openFilament();
 }
 function drawPrinterTable(prints) {
   const rows = groupPrints(prints, printerKey)
@@ -373,6 +438,9 @@ function drawPrinterTable(prints) {
         cell('Prints', r.prints.toLocaleString()) +
         cell('Success', statsRate(r)) +
         cell('Filament', statsGrams(r.grams)) +
+        '<td class="power-cell" data-label="Electricity">' +
+        statsPower(r.kwh) +
+        '</td>' +
         cell('Cost', statsMoney(r.cost)) +
         '</tr>'
     )
@@ -426,6 +494,8 @@ function drawTopModels(prints) {
 function renderStats() {
   const prints = shownPrints(),
     total = addUp(prints);
+  $('#stats-energy-problem').hidden = !statsData.energy_problem;
+  $('#stats-energy-problem').textContent = `Electricity isn’t updating. ${statsData.energy_problem || ''}`;
   $('#stats-empty').hidden = statsData.recorded;
   $('#stats-none').hidden = !statsData.recorded || Boolean(prints.length);
   $('#stats-body').hidden = !prints.length;
@@ -442,7 +512,8 @@ function renderStats() {
     );
   drawTiles(total);
   drawResults(spans, sums);
-  drawFilament(spans, sums, total);
+  $('#stats').classList.toggle('has-power', total.kwh != null);
+  drawUse(spans, sums, total);
   drawPrinterTable(prints);
   drawTopFilament(prints);
   drawTopModels(prints);
@@ -452,7 +523,7 @@ function renderStats() {
     .reverse()
     .map(
       ([span, s]) =>
-        `<tr><th scope="row">${escapeHTML(span.title)}</th><td>${s.success}</td><td>${s.failed}</td><td>${s.cancelled}</td><td>${statsRate(s)}</td><td>${statsTime(s.minutes)}</td><td>${statsGrams(s.grams)}</td><td>${statsMoney(s.cost)}</td></tr>`
+        `<tr><th scope="row">${escapeHTML(span.title)}</th><td>${s.success}</td><td>${s.failed}</td><td>${s.cancelled}</td><td>${statsRate(s)}</td><td>${statsTime(s.minutes)}</td><td>${statsGrams(s.grams)}</td><td class="power-cell">${statsPower(s.kwh)}</td><td>${statsMoney(s.cost)}</td></tr>`
     )
     .join('');
   paintLive($('#stats-body'));
@@ -492,7 +563,9 @@ function statsSheet(prints) {
       'Result',
       'Filament',
       'Grams',
-      'Cost',
+      'Filament cost',
+      'kWh',
+      'Electricity cost',
       'Currency',
       'Estimated',
       'Error',
@@ -513,9 +586,11 @@ function statsSheet(prints) {
       p.usage.map((u) => `${u.name || 'Unknown filament'} ${round(u.grams, 1)} g`).join('; '),
       t.weighed ? round(t.grams, 1) : '',
       // Part of a cost would look like all of it.
-      t.priced ? round(t.cost, 2) : '',
-      t.priced ? statsData.currency : '',
-      p.approx || p.usage.some((u) => u.approx) ? 'yes' : '',
+      t.priced ? round(t.filamentCost, 2) : '',
+      p.kwh == null ? '' : round(p.kwh, 3),
+      p.energy_cost == null ? '' : round(p.energy_cost, 3),
+      t.priced || t.powered ? statsData.currency : '',
+      p.approx || p.energy_approx || p.usage.some((u) => u.approx) ? 'yes' : '',
       p.error,
       p.notes,
     ]);
