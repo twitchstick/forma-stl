@@ -56,12 +56,13 @@ function liveState(p) {
     s = p.status;
   if (c.state === 'not_configured') return { key: 'none', label: 'Not connected' };
   if (c.state === 'disabled') return { key: 'off', label: 'Live status off' };
-  if (c.state === 'auth_failed') return { key: 'error', label: 'Access code refused' };
+  if (c.state === 'auth_failed') return { key: 'error', label: isU1(p) ? 'API key needed' : 'Access code refused' };
   if (c.state === 'offline') return { key: 'offline', label: 'Offline' };
   if (!s) return { key: 'connecting', label: 'Connecting…' };
   return { key: STATE_KEYS[s.state] || 'idle', label: s.state_label || 'Unknown', stale: Boolean(c.stale) };
 }
-const hasCamera = (p) => p.connection?.kind === 'bambu' && p.connection.enabled;
+const isU1 = (p) => p.connection?.kind === 'moonraker';
+const hasCamera = (p) => Boolean(p.connection?.kind && p.connection.enabled);
 const isActive = (p) => ['printing', 'preparing', 'paused'].includes(liveState(p).key);
 // Colours and widths go through the DOM: inline style attributes are blocked by the page's security policy.
 function paintLive(root) {
@@ -94,7 +95,7 @@ function layerText(job) {
 }
 function swatch(t, large = false) {
   const title = [t.material || 'Empty', t.name, t.remaining != null ? t.remaining + '% left' : ''].filter(Boolean).join(' · ');
-  return `<span class="ams-swatch${t.empty ? ' is-empty' : ''}${t.active ? ' is-active' : ''}${large ? ' is-large' : ''}" title="${escapeHTML(title)}"${t.color ? ` data-swatch="${escapeHTML(t.color)}"` : ''}><i></i>${large ? '' : `<small>${t.remaining != null ? t.remaining + '%' : t.empty ? '' : '?'}</small>`}</span>`;
+  return `<span class="ams-swatch${t.empty ? ' is-empty' : ''}${t.active ? ' is-active' : ''}${large ? ' is-large' : ''}" title="${escapeHTML(title)}"${t.color ? ` data-swatch="${escapeHTML(t.color)}"` : ''}><i></i>${large ? '' : `<small>${t.remaining != null ? t.remaining + '%' : t.empty || t.tracked === false ? '' : '?'}</small>`}</span>`;
 }
 function alertsFor(s) {
   const e = s?.errors || {};
@@ -228,7 +229,7 @@ function printerCard(p) {
       trays = (s?.ams?.units || []).flatMap((u) => u.trays),
       alerts = alertsFor(s);
     const nozzleTemps = (temps.nozzles || []).map(
-      (n) => `<div><dt>${escapeHTML(n.label === 'Nozzle' ? 'Nozzle' : n.label.replace(' nozzle', ''))}</dt><dd>${liveTemp(n)}</dd></div>`
+      (n) => `<div><dt>${escapeHTML(n.label.replace(' nozzle', '').replace('Toolhead', 'Tool'))}</dt><dd>${liveTemp(n)}</dd></div>`
     );
     body =
       (job.name && isActive(p) ? `<p class="printer-job" title="${escapeHTML(job.name)}">${escapeHTML(job.name)}</p>` : '') +
@@ -241,7 +242,7 @@ function printerCard(p) {
       (s
         ? `<dl class="printer-temps">${nozzleTemps.join('')}<div><dt>Bed</dt><dd>${liveTemp(temps.bed)}</dd></div>${temps.chamber && temps.chamber.current != null ? `<div><dt>Chamber</dt><dd>${liveTemp(temps.chamber)}</dd></div>` : ''}</dl>`
         : '') +
-      (trays.length ? `<div class="ams-strip" aria-label="AMS filament">${trays.map((t) => swatch(t)).join('')}</div>` : '') +
+      (trays.length ? `<div class="ams-strip" aria-label="Loaded filament">${trays.map((t) => swatch(t)).join('')}</div>` : '') +
       (alerts
         ? `<a class="printer-alert" href="/printers/${id}" data-printer-open="${id}">${alerts} ${alerts === 1 ? 'alert' : 'alerts'} · ${escapeHTML(s.errors.print_error?.code || s.errors.hms[0]?.code || '')}</a>`
         : '') +
@@ -378,7 +379,7 @@ function wifiText(dbm) {
   return `<strong>${dbm} dBm</strong><small>${quality}</small>`;
 }
 function trayRow(t, label) {
-  return `<li class="tray-row${t.active ? ' is-active' : ''}">${swatch(t, true)}<div class="tray-text"><strong>${escapeHTML(label)} · ${escapeHTML(t.material || 'Empty')}</strong><small>${escapeHTML([t.name, t.active ? 'in use' : ''].filter(Boolean).join(' · '))}</small></div><div class="tray-remaining">${t.remaining != null ? `<span class="fan-meter"><span data-progress="${t.remaining}"></span></span><small>${t.remaining}%</small>` : `<small>${t.empty ? '' : 'Unknown'}</small>`}</div></li>`;
+  return `<li class="tray-row${t.active ? ' is-active' : ''}">${swatch(t, true)}<div class="tray-text"><strong>${escapeHTML(label)} · ${escapeHTML(t.material || 'Empty')}</strong><small>${escapeHTML([t.name, t.active ? 'in use' : ''].filter(Boolean).join(' · '))}</small></div><div class="tray-remaining">${t.remaining != null ? `<span class="fan-meter"><span data-progress="${t.remaining}"></span></span><small>${t.remaining}%</small>` : `<small>${t.empty || t.tracked === false ? '' : 'Unknown'}</small>`}</div></li>`;
 }
 function liveStats(p) {
   const state = liveState(p),
@@ -415,7 +416,7 @@ function liveStats(p) {
         ),
       ];
     alertsPanel = (
-      `<section class="live-panel${items.length ? ' has-alerts' : ''}"><h3>Alerts${items.length ? ' · ' + items.length : ''}</h3>${items.length ? `<ul class="alert-list">${items.join('')}</ul>` : '<p class="hint">No errors or HMS messages.</p>'}</section>`
+      `<section class="live-panel${items.length ? ' has-alerts' : ''}"><h3>Alerts${items.length ? ' · ' + items.length : ''}</h3>${items.length ? `<ul class="alert-list">${items.join('')}</ul>` : `<p class="hint">${isU1(p) ? 'No errors reported.' : 'No errors or HMS messages.'}</p>`}</section>`
     );
     if (items.length) panels.push(alertsPanel);
     const nozzles = temps.nozzles || [];
@@ -424,13 +425,13 @@ function liveStats(p) {
     );
     const f = s.fans || {};
     panels.push(
-      `<section class="live-panel"><h3>Fans</h3><dl class="live-grid live-fans">${row('Part cooling', fanValue(f.part_cooling))}${row('Auxiliary', fanValue(f.aux))}${row('Chamber', fanValue(f.chamber))}${row('Heatbreak', fanValue(f.heatbreak))}</dl></section>`
+      `<section class="live-panel"><h3>Fans</h3><dl class="live-grid live-fans">${row('Part cooling', fanValue(f.part_cooling))}${isU1(p) ? row('Chamber', fanValue(f.chamber)) : row('Auxiliary', fanValue(f.aux)) + row('Chamber', fanValue(f.chamber)) + row('Heatbreak', fanValue(f.heatbreak))}</dl></section>`
     );
     const speed = s.speed || {},
       lights = s.lights || [],
       nozzleInfo = s.nozzles || [];
     panels.push(
-      `<section class="live-panel"><h3>Machine</h3><dl class="live-grid">${row('Speed', speed.name ? `<strong>${escapeHTML(speed.name[0].toUpperCase() + speed.name.slice(1))}</strong>${speed.percent ? `<small>${speed.percent}%</small>` : ''}` : dash)}${lights.length ? lights.map((l) => row(l.name, `<strong>${l.on ? 'On' : 'Off'}</strong>${l.mode === 'flashing' ? '<small>flashing</small>' : ''}`)).join('') : row('Lights', dash)}${row('Wi-Fi signal', wifiText(s.wifi_dbm))}${nozzleInfo.length ? nozzleInfo.map((n) => row(nozzleInfo.length > 1 ? (n.index === 0 ? 'Right nozzle' : 'Left nozzle') : 'Nozzle', n.diameter || n.type ? `<strong>${n.diameter ? n.diameter + ' mm' : ''}</strong><small>${escapeHTML(n.type || '')}</small>` : dash)).join('') : row('Nozzle', dash)}${row('Camera', escapeHTML(s.camera === 'rtsp' ? 'Live video (RTSPS)' : 'Picture stream'))}</dl></section>`
+      `<section class="live-panel"><h3>Machine</h3><dl class="live-grid">${row('Speed', speed.name ? `<strong>${escapeHTML(speed.name[0].toUpperCase() + speed.name.slice(1))}</strong>${speed.percent ? `<small>${speed.percent}%</small>` : ''}` : speed.percent ? `<strong>${speed.percent}%</strong>` : dash)}${lights.length ? lights.map((l) => row(l.name, `<strong>${l.on ? 'On' : 'Off'}</strong>${l.mode === 'flashing' ? '<small>flashing</small>' : ''}`)).join('') : row('Lights', dash)}${isU1(p) ? '' : row('Wi-Fi signal', wifiText(s.wifi_dbm))}${nozzleInfo.length ? nozzleInfo.map((n) => row(n.label || (nozzleInfo.length > 1 ? (n.index === 0 ? 'Right nozzle' : 'Left nozzle') : 'Nozzle'), n.diameter || n.type ? `<strong>${n.diameter ? n.diameter + ' mm' : ''}</strong><small>${escapeHTML(n.type || '')}</small>` : dash)).join('') : row('Nozzle', dash)}${row('Camera', escapeHTML(s.camera === 'rtsp' ? 'Live video (RTSPS)' : isU1(p) ? 'Single pictures' : 'Picture stream'))}</dl></section>`
     );
     const units = s.ams?.units || [],
       external = s.ams?.external;
@@ -439,14 +440,14 @@ function liveStats(p) {
         units
           .map(
             (u) =>
-              `<div class="ams-unit"><div class="ams-unit-heading"><strong>${escapeHTML(u.name)}</strong><span>${[u.humidity_percent != null ? 'Humidity ' + u.humidity_percent + '%' : '', u.humidity_percent == null && u.humidity_level != null ? 'Humidity level ' + u.humidity_level + '/5 (1 is wettest)' : '', u.temperature != null ? u.temperature + '°C' : ''].filter(Boolean).map(escapeHTML).join(' · ')}</span></div><ul class="tray-list">${u.trays.map((t) => trayRow(t, 'Slot ' + ((t.id ?? 0) + 1))).join('')}</ul></div>`
+              `<div class="ams-unit"><div class="ams-unit-heading"><strong>${escapeHTML(u.name)}</strong><span>${[u.humidity_percent != null ? 'Humidity ' + u.humidity_percent + '%' : '', u.humidity_percent == null && u.humidity_level != null ? 'Humidity level ' + u.humidity_level + '/5 (1 is wettest)' : '', u.temperature != null ? u.temperature + '°C' : ''].filter(Boolean).map(escapeHTML).join(' · ')}</span></div><ul class="tray-list">${u.trays.map((t) => trayRow(t, (u.slot || 'Slot') + ' ' + ((t.id ?? 0) + 1))).join('')}</ul></div>`
           )
-          .join('') || '<p class="hint">No AMS reported.</p>'
+          .join('') || `<p class="hint">${isU1(p) ? 'No filament reported.' : 'No AMS reported.'}</p>`
       }${external ? `<div class="ams-unit"><div class="ams-unit-heading"><strong>External spool</strong></div><ul class="tray-list">${trayRow(external, 'Spool')}</ul></div>` : ''}</section>`
     );
   }
   panels.push(
-    `<section class="live-panel"><h3>Connection</h3><dl class="live-grid">${row('Status', `<strong>${escapeHTML({ online: 'Online', offline: 'Offline', connecting: 'Connecting', auth_failed: 'Access code refused' }[c.state] || c.state || '')}</strong>${c.stale ? '<small>no recent data</small>' : ''}`)}${row('Last update', `<strong>${escapeHTML(liveAgo(c.updated_at))}</strong>`)}${row('Type', 'Bambu Lab LAN, read-only')}</dl></section>`
+    `<section class="live-panel"><h3>Connection</h3><dl class="live-grid">${row('Status', `<strong>${escapeHTML({ online: 'Online', offline: 'Offline', connecting: 'Connecting', auth_failed: isU1(p) ? 'API key needed' : 'Access code refused' }[c.state] || c.state || '')}</strong>${c.stale ? '<small>no recent data</small>' : ''}`)}${row('Last update', `<strong>${escapeHTML(liveAgo(c.updated_at))}</strong>`)}${row('Type', isU1(p) ? 'Snapmaker U1, read-only' : 'Bambu Lab LAN, read-only')}</dl></section>`
   );
   if (alertsPanel && !alertsPanel.includes('has-alerts')) panels.push(alertsPanel);
   if (amsPanel) panels.push(amsPanel);

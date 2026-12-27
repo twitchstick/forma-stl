@@ -126,6 +126,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   await settle();
   assert.deepEqual(last('POST', /^\/api\/printers\/test$/).body, {
     id: 'p1s',
+    conn_kind: 'bambu',
     host: '192.0.2.58',
     serial: '01P00A123456789',
     access_code: '',
@@ -153,6 +154,21 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal($('#printer-conn-fields').hidden, false);
   assert.equal(form.elements.conn_enabled.checked, true);
   assert.equal($('#printer-code-saved').hidden, true);
+  // A Snapmaker U1 needs an address only; a Bambu printer's saved code does not carry over.
+  const shownFor = (kind) => $$(`#printer-conn-fields [data-conn-only="${kind}"]`).map((el) => !el.hidden);
+  assert.deepEqual([shownFor('bambu'), shownFor('moonraker')], [[true, true], [false]]);
+  $('[data-edit-printer="p1s"]').click();
+  assert.equal($('#printer-code-saved').hidden, false);
+  change($('#printer-conn-kind'), 'moonraker');
+  assert.deepEqual([shownFor('bambu'), shownFor('moonraker')], [[false, false], [true]]);
+  assert.equal($('#printer-code-label').textContent, 'API key (optional)');
+  assert.equal($('#printer-code-saved').hidden, true);
+  $('#printer-test').click();
+  await settle();
+  assert.equal(last('POST', /^\/api\/printers\/test$/).body.conn_kind, 'moonraker');
+  assert.match($('#printer-test-result').textContent, /API key needed/);
+  change($('#printer-conn-kind'), '');
+  assert.equal($('#printer-conn-fields').hidden, true);
   $('#printers-dialog').close();
   assert.ok(!JSON.stringify(requests).includes(SECRET));
 
@@ -161,7 +177,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   const sidebar = $('#sidebar').innerHTML;
   assert.ok(sidebar.indexOf('projects-button') < sidebar.indexOf('printers-nav'));
   assert.ok(sidebar.indexOf('printers-nav') < sidebar.indexOf('Saved views'));
-  assert.equal($('#printers-nav-count').textContent, '2'); // H2D printing, P1S paused
+  assert.equal($('#printers-nav-count').textContent, '3'); // H2D and U1 printing, P1S paused
   assert.equal($('#printer-dashboard').hidden, true);
   $('#printers-nav').click();
   await settle();
@@ -172,7 +188,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(w.document.title, 'Printers · Forma');
   assert.deepEqual(
     $$('.printer-card').map((c) => c.dataset.printerCard),
-    ['h2d', 'p1s', 'h2s', 'u1']
+    ['h2d', 'p1s', 'h2s', 'u1', 'u1-live']
   );
   const h2d = $('[data-printer-card="h2d"]');
   assert.match(h2d.querySelector('.printer-badge').textContent, /^Printing$/);
@@ -216,12 +232,12 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
     $$('#printer-dashboard button').map((b) => b.textContent),
     ['Connection settings', 'Add a printer', 'Connect this printer']
   );
-  // "Connect this printer" opens its settings with Bambu Lab LAN chosen.
+  // "Connect this printer" opens its settings with the likely connection chosen.
   u1.querySelector('[data-connect-printer]').click();
   await settle();
   assert.equal($('#printers-dialog').open, true);
   assert.equal($('#printer-form-heading').textContent, 'Edit Snapmaker <U1>');
-  assert.equal($('#printer-form').elements.conn_kind.value, 'bambu');
+  assert.equal($('#printer-form').elements.conn_kind.value, 'moonraker'); // It is a Snapmaker.
   assert.equal($('#printer-conn-fields').hidden, false);
   $('#printers-dialog').close();
   // Leaving for the library returns to /, and Back brings the dashboard back.
@@ -266,7 +282,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   assert.match(page.querySelector('.readonly-chip').textContent, /Read-only/);
   assert.deepEqual(
     $$('.switch-printer span').map((x) => x.textContent),
-    ['Bambu Lab H2D', 'Bambu Lab P1S', 'Bambu Lab H2S', 'Snapmaker <U1>']
+    ['Bambu Lab H2D', 'Bambu Lab P1S', 'Bambu Lab H2S', 'Snapmaker <U1>', 'Snapmaker U1 live']
   );
   assert.equal($('.switch-printer.is-current').getAttribute('aria-current'), 'page');
   const cam = $('#printer-live-img');
@@ -381,6 +397,15 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
     $$('#printer-page button').map((b) => b.textContent),
     ['Connect this printer']
   );
+  // A connected Snapmaker U1: four toolheads, no AMS or Bambu wording, nothing to press.
+  $('.switch-printer[data-printer-open="u1-live"]').click();
+  await settle();
+  const u1Page = $('#printer-page').textContent;
+  for (const text of ['Toolhead 3 · active220°C', 'Chamber34°C', 'Toolhead 4 · Empty', 'Nozzle 4', 'Speed100%', 'Snapmaker U1, read-only', 'Toolhead maintenance is recommended'])
+    assert.ok(u1Page.includes(text), text);
+  assert.doesNotMatch(u1Page, /AMS|Heatbreak|Wi-Fi|Unknown|HMS|Bambu Lab LAN/);
+  assert.equal($$('#printer-live-stats button').length, 0);
+  assert.match($('#printer-live-img').getAttribute('src'), /u1-live\/camera\.mjpeg/);
   // An unknown printer.
   w.history.pushState({}, '', '/printers/gone');
   w.dispatchEvent(new w.PopStateEvent('popstate'));

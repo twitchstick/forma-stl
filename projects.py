@@ -186,6 +186,18 @@ def register_projects(app, db, data, library, model, now):
             known[f['id']] = (stamp, found)
         return found
 
+    def first_part(c, plate):
+        """The first part on a card's plate, which is what Orca names the file it sends.
+
+        '' when another plate in the file starts with the same part: the name then fits both.
+        """
+        f = c.execute('SELECT * FROM files WHERE id=?', (plate['file_id'],)).fetchone()
+        plates = plates_in(f) if f else []
+        part = next((p['part'] for p in plates if p['index'] == plate['file_plate']), '')
+        return part if [p['part'].lower() for p in plates].count(part.lower()) == 1 else ''
+
+    app.extensions['plate_first_part'] = first_part
+
     def plate_source(c, plate):
         """The 3MF a card stands for: its own file, or its model's only 3MF."""
         if plate['file_id']:

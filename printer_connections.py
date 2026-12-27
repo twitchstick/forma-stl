@@ -1,7 +1,8 @@
 """Connection settings for live printer status (read-only).
 
-A printer row may carry how Forma reaches it on the network. Only Bambu Lab LAN
-MQTT is supported today; conn_kind leaves room for others (e.g. 'moonraker').
+A printer row may carry how Forma reaches it on the network: 'bambu' for Bambu Lab
+LAN MQTT, or 'moonraker' for the Snapmaker U1, whose optional API key is kept in
+the access code column.
 
 The access code is a secret. It is stored in the database (the printer needs it
 to accept a connection) but is never returned by the API, written to logs or
@@ -14,7 +15,7 @@ import re
 
 from migrations import add_columns
 
-KINDS = ('', 'bambu')
+KINDS = ('', 'bambu', 'moonraker')
 CONNECTION_COLUMNS = {
     'conn_kind': "TEXT NOT NULL DEFAULT ''",
     'host': "TEXT NOT NULL DEFAULT ''",
@@ -99,11 +100,16 @@ def connection_values(payload, old=None):
     if not isinstance(enabled, bool):
         raise ValueError('Use true or false for the connection switch.')
     code = old.get('access_code', '')
-    if payload.get('clear_access_code') is True:
+    if payload.get('clear_access_code') is True or (
+        old and kind != old.get('conn_kind') and 'moonraker' in (kind, old.get('conn_kind'))
+    ):
+        # One printer's access code must never be sent to another kind as its key.
         code = ''
     supplied = payload.get('access_code')
     if supplied not in (None, ''):
         code = clean_access_code(supplied)
+    if kind == 'moonraker' and enabled and not host:
+        raise ValueError('To connect, add the printer’s IP address.')
     if kind == 'bambu' and enabled:
         missing = [
             label for label, v in (('IP address', host), ('serial number', serial), ('access code', code)) if not v

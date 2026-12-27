@@ -10,6 +10,7 @@ import json
 import re
 import threading
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -34,6 +35,10 @@ OLD_NEWS = 12 * 3600  # an ending discovered later than this is recorded without
 ERROR_REPEAT = 3600  # seconds before the same printer message may alert again
 PLATE_FRESH = 3600  # how recently a plate must have been moved to Printing to match without a name
 FILE_TYPES = re.compile(r'\.(gcode|3mf|stl|step|stp|obj|zip)$')
+# Names CAD programs hand out by themselves say nothing about which model a part is from.
+COMMON_PART = re.compile(
+    r'^(assembly|body|component|compound|cube|cylinder|mesh|model|object|part|shape|solid|untitled)?[\s\d]*$'
+)
 PLATE_SUFFIX = re.compile(r'[\s_\-–—(]*plate[\s_\-]*\d+\)?$')
 
 
@@ -107,7 +112,13 @@ def running_prints(c, without=None):
     )
 
 
-def find_plate(c, printer_id, job_name, running, started=None, number=None, model_id=None):
+def part_names(value):
+    """How Orca may write a part's name as a file name: without accents, and cut at the last dot."""
+    value = unicodedata.normalize('NFKD', str(value or '')).encode('ascii', 'ignore').decode()
+    return {name for name in (plain_name(value), plain_name(value.rsplit('.', 1)[0])) if name}
+
+
+def find_plate(c, printer_id, job_name, running, started=None, number=None, model_id=None, first_part=None):
     """The one plate a print clearly belongs to, or None. A wrong guess is worse than none."""
     number = number or number_in_name(job_name)
     rows = [
@@ -172,6 +183,17 @@ def find_plate(c, printer_id, job_name, running, started=None, number=None, mode
         ]
         if matches:
             return best_of(matches)
+    if first_part and not number and job and not COMMON_PART.match(job):
+        # Snapmaker Orca names a plate's file after its first part and leaves out the plate's number.
+        matches = [
+            r
+            for r in rows
+            if r['file_plate']
+            and (not model_id or r['model_id'] == model_id)
+            and part_names(job_name) & part_names(first_part(c, r))
+        ]
+        if matches:
+            return best_of(matches) if len({(r['file_id'], r['file_plate']) for r in matches}) == 1 else None
     if started is not None:
         # No name matched, but the owner just put exactly one plate on this printer.
         moved = [
@@ -270,9 +292,10 @@ def sync_model_log(c, job, stamp):
 
 
 class PrintRecorder:
-    def __init__(self, db, monitor, alerts, cameras, folder, clock=time.time):
+    def __init__(self, db, monitor, alerts, cameras, folder, clock=time.time, first_part=None):
         self.db, self.monitor, self.alerts, self.cameras = db, monitor, alerts, cameras
         self.folder = folder
+        self.first_part = first_part  # callable(c, plate) -> the name of its first part
         self.clock = clock
         self.matched = set()  # job ids already looked up on the board
         self.failing = {}  # job id -> when the failure was first seen
@@ -371,7 +394,7 @@ class PrintRecorder:
             return 'cancelled'
         state, at = obs['end']
         if state and at >= since:
-            return 'success' if state == 'FINISH' else 'failed'
+            return {'FINISH': 'success', 'CANCELLED': 'cancelled'}.get(state, 'failed')
         return None
 
     def begin(self, c, printer, obs, now):
@@ -435,6 +458,7 @@ class PrintRecorder:
                 epoch(job['started_at']),
                 job['plate_number'],
                 job['model_id'],
+                self.first_part,
             )
             # A finished print only claims a plate the owner had already put on the printer,
             # or whose number in the file is the one that was printed.
@@ -442,13 +466,15 @@ class PrintRecorder:
             if plate and (not ending or sure or plate['stage'] == 'Printing'):
                 job['plate_id'] = plate['id']
                 job['model_id'] = job['model_id'] or plate['model_id']
+                job['plate_number'] = job['plate_number'] or plate['file_plate']
                 if plate['stage'] != 'Printing':
                     move_plate(c, plate, 'Printing', iso(now))
                 # Several copies may be spread over printers, so they are not tied to the first one.
                 if not plate['printer_id'] and plate['copies'] == 1:
                     c.execute('UPDATE plates SET printer_id=? WHERE id=?', (job['printer_id'], plate['id']))
         c.execute(
-            'UPDATE print_jobs SET plate_id=?,model_id=? WHERE id=?', (job['plate_id'], job['model_id'], job['id'])
+            'UPDATE print_jobs SET plate_id=?,model_id=?,plate_number=? WHERE id=?',
+            (job['plate_id'], job['model_id'], job['plate_number'], job['id']),
         )
 
     def progress(self, c, job, obs, now):
@@ -680,7 +706,12 @@ def register_print_history(app, db, data):
         CREATE INDEX IF NOT EXISTS print_jobs_state ON print_jobs(state);
         ''')
     recorder = PrintRecorder(
-        db, app.extensions['printer_monitor'], app.extensions['alerts'], app.extensions['camera_hub'], folder
+        db,
+        app.extensions['printer_monitor'],
+        app.extensions['alerts'],
+        app.extensions['camera_hub'],
+        folder,
+        first_part=app.extensions['plate_first_part'],
     )
     recorder.log = lambda message: app.logger.warning(message)
     app.extensions['print_recorder'] = recorder

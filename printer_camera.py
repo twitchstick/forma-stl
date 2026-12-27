@@ -3,7 +3,8 @@
 P1/A1-series printers stream JPEG pictures over TLS on port 6000 after an
 80-byte login packet. H2D, H2S and X1 printers serve RTSPS on port 322, read
 here with PyAV (FFmpeg linked into the Python package, with TLS), so the access
-code never appears on a command line.
+code never appears on a command line. The Snapmaker U1 serves single pictures over
+HTTP; see moonraker_source.
 
 One upstream per printer is opened on demand and closed about 30 seconds after
 the last viewer leaves. Error messages are written here and never include the
@@ -19,6 +20,7 @@ import struct
 import threading
 import time
 
+from printer_moonraker import KeyRefused, Moonraker, NotFound, Unreachable
 from printer_status import RTSP_PRESETS
 
 log = logging.getLogger('forma.cameras')
@@ -33,6 +35,8 @@ MAX_WIDTH = 1280
 MAX_VIEWERS = max(1, int(os.environ.get('FORMA_CAMERA_VIEWERS', '6')))
 MAX_STREAM_SECONDS = 30 * 60  # long streams end; the page reconnects
 BOUNDARY = 'formaframe'
+WAKE_EVERY = 10  # seconds between requests to keep a U1's camera pictures coming
+WAKE_GIVE_UP = 15  # seconds without a new picture before a U1's camera counts as unavailable
 
 
 class CameraError(Exception):
@@ -146,6 +150,50 @@ def rtsp_source(host, code, stop, port=RTSP_PORT, fps=FPS, max_width=MAX_WIDTH):
             container.close()
         except Exception:
             pass
+
+
+def moonraker_source(client, stop, pause=1.0):
+    """Yield JPEG pictures from a Snapmaker U1.
+
+    Community firmware offers a ready-made snapshot. Factory firmware only has a picture
+    file that its camera service renews for a while after being asked to.
+    """
+    try:
+        place = client.camera_path()
+        while place and not stop.is_set():
+            frame = client.picture(*place)
+            if not frame:
+                raise CameraError('The camera sent something that is not a picture.')
+            yield frame
+            stop.wait(pause / 2)
+        asked, changed = float('-inf'), time.monotonic()
+        last, first = None, True
+        while not stop.is_set():
+            now = time.monotonic()
+            if first:
+                # A picture left over from an earlier print must not pass for a live one.
+                last, first = monitor_picture(client), False
+            if now - asked >= WAKE_EVERY:
+                asked = now
+                client.wake_camera()
+            stop.wait(pause)
+            frame = monitor_picture(client)
+            if frame and frame != last:
+                last, changed = frame, time.monotonic()
+                yield frame
+            elif time.monotonic() - changed > WAKE_GIVE_UP:
+                raise CameraError('The printer is not sending new camera pictures.')
+    except Unreachable as exc:
+        raise CameraError(str(exc)) from None
+
+
+def monitor_picture(client):
+    try:
+        return client.picture('/server/files/camera/monitor.jpg', client.port or client.ports[0])
+    except KeyRefused:
+        raise
+    except NotFound:
+        return None  # No picture has been taken yet.
 
 
 def fake_source(label):
@@ -266,12 +314,16 @@ class CameraHub:
         if self.fake:
             return fake_source(row['name'] + ' · test picture')
         host, code = row['host'], row['access_code']
+        if kind == 'moonraker':
+            return lambda stop: moonraker_source(Moonraker(host, code), stop)
         if kind == 'rtsp':
             return lambda stop: rtsp_source(host, code, stop)
         return lambda stop: jpeg_source(host, code, stop)
 
     @staticmethod
     def kind_for(row, reported=None):
+        if row.get('conn_kind') == 'moonraker':
+            return 'moonraker'
         if reported in ('rtsp', 'jpeg'):
             return reported
         return 'rtsp' if (row.get('preset') or '').lower() in RTSP_PRESETS else 'jpeg'

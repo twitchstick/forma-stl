@@ -107,21 +107,27 @@ function clearPrinterForm() {
 // Live status connection. The access code is write-only: the server only says whether one is saved.
 function showConnectionFields(p) {
   const form = $('#printer-form'),
-    saved = Boolean(p?.has_access_code);
-  $('#printer-conn-fields').hidden = form.elements.conn_kind.value !== 'bambu';
+    // A saved code belongs to the kind of printer it was entered for.
+    saved = Boolean(p?.has_access_code && p.conn_kind === form.elements.conn_kind.value);
+  const kind = form.elements.conn_kind.value,
+    u1 = kind === 'moonraker';
+  $('#printer-conn-fields').hidden = !kind;
+  $$('#printer-conn-fields [data-conn-only]').forEach((el) => (el.hidden = el.dataset.connOnly !== kind));
+  $('#printer-code-label').textContent = u1 ? 'API key (optional)' : 'Access code';
+  $('#printer-clear-code-label').textContent = u1 ? 'Forget the saved API key' : 'Forget the saved access code';
   $('#printer-code-saved').hidden = !saved;
   $('#printer-clear-code-row').hidden = !saved;
-  form.elements.access_code.placeholder = saved ? '•••••••• saved' : 'From the printer’s screen';
+  form.elements.access_code.placeholder = saved ? '•••••••• saved' : u1 ? 'Only if you set one up' : 'From the printer’s screen';
   $('#printer-test-result').textContent = '';
   $('#printer-test-result').dataset.result = '';
 }
 $('#printer-conn-kind').onchange = () => {
-  $('#printer-conn-fields').hidden = $('#printer-conn-kind').value !== 'bambu';
-  if ($('#printer-conn-kind').value === 'bambu' && !editingPrinterId) $('#printer-form').elements.conn_enabled.checked = true;
+  showConnectionFields(printerProfiles.find((p) => p.id === editingPrinterId));
+  if ($('#printer-conn-kind').value && !editingPrinterId) $('#printer-form').elements.conn_enabled.checked = true;
 };
 function connectionText(p) {
-  if (p.conn_kind !== 'bambu') return '';
-  return 'Live status: Bambu Lab LAN' + (p.host ? ' · ' + p.host : '') + (p.conn_enabled ? '' : ' · off');
+  if (!p.conn_kind) return '';
+  return 'Live status: ' + (p.conn_kind === 'moonraker' ? 'Snapmaker U1' : 'Bambu Lab LAN') + (p.host ? ' · ' + p.host : '') + (p.conn_enabled ? '' : ' · off');
 }
 function editPrinterProfile(p) {
   editingPrinterId = p.id;
@@ -146,7 +152,7 @@ async function openPrinters(editId = null) {
     if (p) {
       editPrinterProfile(p);
       if (!p.conn_kind) {
-        $('#printer-conn-kind').value = 'bambu';
+        $('#printer-conn-kind').value = p.preset === 'u1' || /snapmaker|\bu1\b/i.test(p.name) ? 'moonraker' : 'bambu';
         $('#printer-conn-kind').onchange();
         $('#printer-form').elements.conn_enabled.checked = true;
       }
@@ -168,6 +174,7 @@ $('#printer-test').onclick = async () => {
       method: 'POST',
       body: JSON.stringify({
         id: editingPrinterId || undefined,
+        conn_kind: form.elements.conn_kind.value,
         host: form.elements.host.value,
         serial: form.elements.serial.value,
         access_code: form.elements.access_code.value,
@@ -175,7 +182,7 @@ $('#printer-test').onclick = async () => {
     });
     out.dataset.result = result.result;
     out.textContent =
-      ({ online: 'Online · ', auth_failed: 'Access code refused · ', unreachable: 'Unreachable · ', no_data: 'No status · ' }[
+      ({ online: 'Online · ', auth_failed: form.elements.conn_kind.value === 'moonraker' ? 'API key needed · ' : 'Access code refused · ', unreachable: 'Unreachable · ', no_data: 'No status · ' }[
         result.result
       ] || '') + result.message;
   } catch (error) {

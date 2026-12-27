@@ -1739,7 +1739,7 @@ body.viewing-model #error-banner {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-#printer-form input,
+#printer-form input:not([type="checkbox"]),
 #printer-form textarea,
 #collection-form label input,
 #account-dialog input:not([type='checkbox']):not([type='file']) {
@@ -2470,6 +2470,9 @@ body.viewing-model #board {
   margin-top: 14px;
 }
 .printer-conn-fields[hidden] {
+  display: none;
+}
+.printer-conn-fields [hidden] {
   display: none;
 }
 .printer-conn-fields > label:not(.checkbox-label) {

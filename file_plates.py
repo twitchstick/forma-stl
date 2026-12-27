@@ -92,8 +92,9 @@ def object_name(value):
 
 
 def named_plates(root):
-    """{number: title} for every plate that has something on it."""
+    """{number: (title, first part)} for every plate that has something on it."""
     names = {o.get('id'): object_name(metadata(o).get('name')) for o in root.findall('object')}
+    order = list(names)
     plates = {}
     for n, plate in enumerate(root.findall('plate'), 1):
         meta = metadata(plate)
@@ -108,12 +109,14 @@ def named_plates(root):
         name = ' '.join((meta.get('plater_name') or '').split())
         if not name and len(set(parts)) == 1:
             name = names.get(parts[0], '')
-        plates[number] = f'Plate {number}' + (f' – {name}' if name else '')
+        # Orca names a plate's G-code after the part that comes first in the project.
+        first = min((p for p in parts if p in names), key=order.index, default=None)
+        plates[number] = (f'Plate {number}' + (f' – {name}' if name else ''), names.get(first, '')[:200])
     return plates
 
 
 def file_plates(path):
-    """Every plate in a 3MF as [{index, title, minutes, picture}], in order. [] when there are none to read."""
+    """Every plate in a 3MF as [{index, title, part, minutes, picture}], in order. [] when there are none to read."""
     try:
         with zipfile.ZipFile(path) as z:
             entries = entries_of(z)
@@ -136,7 +139,8 @@ def file_plates(path):
     return [
         {
             'index': n,
-            'title': titles.get(n, f'Plate {n}')[:200],
+            'title': titles[n][0][:200] if n in titles else f'Plate {n}',
+            'part': titles[n][1] if n in titles else '',
             'minutes': times.get(n),
             'picture': n in pictures,
         }

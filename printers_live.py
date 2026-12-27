@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from flask import Response, abort, jsonify, request, send_from_directory
 
 from printer_camera import BOUNDARY, CameraError, CameraHub
-from printer_connections import clean_access_code, clean_host, clean_serial
+from printer_connections import KINDS, clean_access_code, clean_host, clean_serial
+from printer_moonraker import test_connection as test_moonraker
 from printer_status import test_connection
 
 POLL_SECONDS = 3
@@ -25,6 +26,7 @@ def register_printer_live(app, db):
         return dict(row)
 
     app.extensions.setdefault('printer_test_connection', test_connection)
+    app.extensions.setdefault('printer_test_moonraker', test_moonraker)
     testing = threading.Lock()
 
     def now_iso():
@@ -52,24 +54,33 @@ def register_printer_live(app, db):
         if not isinstance(p, dict):
             raise ValueError('Send the connection settings as an object.')
         saved = printer_row(p['id']) if p.get('id') else {}
+        kind = p.get('conn_kind') or saved.get('conn_kind') or 'bambu'
+        if kind not in KINDS:
+            raise ValueError('Choose a supported connection type.')
+        if saved.get('conn_kind') != kind:
+            saved = {**saved, 'access_code': ''}  # Never try one printer's code on another kind.
         host = clean_host(p['host']) if p.get('host') else saved.get('host', '')
         serial = clean_serial(p['serial']) if p.get('serial') else saved.get('serial', '')
         code = clean_access_code(p['access_code']) if p.get('access_code') else saved.get('access_code', '')
-        if not (host and serial and code):
+        if kind == 'moonraker' and not host:
+            raise ValueError('Enter the IP address first.')
+        if kind == 'bambu' and not (host and serial and code):
             raise ValueError('Enter the IP address, serial number and access code first.')
         if monitor.fake:
             return jsonify(result='online', message='Development preview: no printer was contacted.')
         if not testing.acquire(blocking=False):
             return jsonify(error='A connection test is already running. Try again in a moment.'), 429
         try:
+            if kind == 'moonraker':
+                return jsonify(app.extensions['printer_test_moonraker'](host, code))
             return jsonify(app.extensions['printer_test_connection'](host, serial, code))
         finally:
             testing.release()
 
     def camera_row(id):
         row = printer_row(id)
-        ready = row['conn_kind'] == 'bambu' and row['conn_enabled'] and row['host']
-        if not ready or not (row['access_code'] or cameras.fake):
+        ready = row['conn_kind'] and row['conn_enabled'] and row['host']
+        if not ready or not (row['access_code'] or row['conn_kind'] == 'moonraker' or cameras.fake):
             abort(404, 'Connect this printer to see its camera.')
         status = monitor.status(row).get('status') or {}
         return row, status.get('camera')
@@ -102,7 +113,7 @@ def register_printer_live(app, db):
 
     def forget_removed_cameras():
         with db() as c:
-            keep = {r[0] for r in c.execute("SELECT id FROM printers WHERE conn_kind='bambu' AND conn_enabled=1")}
+            keep = {r[0] for r in c.execute("SELECT id FROM printers WHERE conn_kind!='' AND conn_enabled=1")}
         cameras.forget(keep)
 
     monitor.listeners.append(forget_removed_cameras)

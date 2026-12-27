@@ -216,6 +216,51 @@ H2S_REPORT = {
 }
 
 
+# A Snapmaker U1 part-way through a three-colour print, as its Moonraker service reports it.
+U1_STATUS = {
+    'webhooks': {'state': 'ready', 'state_message': 'Printer is ready'},
+    'print_stats': {
+        'state': 'printing',
+        'filename': 'Lamp shade.gcode',
+        'print_duration': 4210.5,
+        'total_duration': 4688.1,
+        'exception': {},
+        'message': '',
+        'info': {'total_layer': 240, 'current_layer': 88},
+    },
+    'virtual_sdcard': {'progress': 0.3712},
+    'toolhead': {'extruder': 'extruder2'},
+    'heater_bed': {'temperature': 59.94, 'target': 60.0},
+    'extruder': {'temperature': 151.2, 'target': 150.0, 'nozzle_diameter': 0.4, 'nozzle_volume_type': 'standard'},
+    'extruder1': {'temperature': 149.6, 'target': 150.0, 'nozzle_diameter': 0.4, 'nozzle_volume_type': 'standard'},
+    'extruder2': {'temperature': 220.3, 'target': 220.0, 'nozzle_diameter': 0.4, 'nozzle_volume_type': 'high_flow'},
+    'extruder3': {'temperature': 31.0, 'target': 0.0, 'nozzle_diameter': 0.6, 'nozzle_volume_type': 'standard'},
+    'temperature_sensor cavity': {'temperature': 34.18},
+    'fan': {'speed': 0.0},
+    'fan_generic e1_fan': {'speed': 0.0},
+    'fan_generic e2_fan': {'speed': 0.8},
+    'fan_generic e3_fan': {'speed': 0.0},
+    'fan_generic cavity_fan': {'speed': 0.35},
+    'led cavity_led': {'color_data': [[0.0, 0.0, 0.0, 1.0]]},
+    'gcode_move': {'speed_factor': 1.0},
+    'machine_state_manager': {'main_state': 1, 'action_code': 0},
+    'print_task_config': {
+        'filament_vendor': ['Snapmaker', 'Snapmaker', 'Polymaker', 'NONE'],
+        'filament_type': ['PLA', 'PLA', 'PLA', 'NONE'],
+        'filament_sub_type': ['SnapSpeed', 'Matte', 'NONE', 'NONE'],
+        'filament_color_rgba': ['F1EEE8FF', '2E6F62FF', 'E08A62FF', 'FFFFFFFF'],
+        'filament_exist': [True, True, True, False],
+        'extruders_used': [True, True, True, False],
+    },
+    'exception_manager': {
+        'exceptions': [
+            {'id': 523, 'index': 1, 'code': 37, 'level': 1, 'message': 'Toolhead maintenance is recommended'}
+        ]
+    },
+}
+U1_DETAILS = {'estimated_time': 11340, 'layer_count': 240}
+
+
 def fixture_for(preset):
     """Reports a fake printer replays: one full report, then deltas."""
     if preset == 'h2d':

@@ -71,9 +71,9 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(
             self.read(),
             [
-                {'index': 1, 'title': 'Plate 1 – base', 'minutes': 60, 'picture': True},
-                {'index': 2, 'title': 'Plate 2 – Arms & clips', 'minutes': None, 'picture': True},
-                {'index': 3, 'title': 'Plate 3', 'minutes': 2, 'picture': True},
+                {'index': 1, 'title': 'Plate 1 – base', 'part': 'base', 'minutes': 60, 'picture': True},
+                {'index': 2, 'title': 'Plate 2 – Arms & clips', 'part': 'arm', 'minutes': None, 'picture': True},
+                {'index': 3, 'title': 'Plate 3', 'part': 'base', 'minutes': 2, 'picture': True},
             ],
         )
 

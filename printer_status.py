@@ -592,6 +592,10 @@ class BambuConnection:
         self.thread = None
         self.client = None
 
+    @staticmethod
+    def row_key(row):
+        return (row['host'], row['serial'], row['access_code'], row.get('preset', ''))
+
     def key(self):
         return (self.host, self.serial, self._code, self.preset)
 
@@ -831,6 +835,7 @@ class PrinterMonitor:
         fake = os.environ.get('FORMA_FAKE_PRINTERS') == '1'
         self.fake = fake
         self.connection_class = connection_class or (FakeConnection if fake else BambuConnection)
+        self.moonraker_class = None  # Chosen on first use; tests put their own here.
         self.client_factory = client_factory
         self.connections = {}
         self.running = False
@@ -853,24 +858,37 @@ class PrinterMonitor:
             self.connections.clear()
 
     def wanted(self, row):
-        return row.get('conn_kind') == 'bambu' and row.get('conn_enabled') and row.get('host') and row.get('serial')
+        if not (row.get('conn_enabled') and row.get('host')):
+            return False
+        if row.get('conn_kind') == 'moonraker':
+            return True  # The U1 has no serial number to match and usually no key.
+        return row.get('conn_kind') == 'bambu' and row.get('serial') and (row.get('access_code') or self.fake)
+
+    def class_for(self, row):
+        if row.get('conn_kind') != 'moonraker':
+            return self.connection_class
+        if not self.moonraker_class:
+            from printer_moonraker import FakeMoonraker, MoonrakerConnection
+
+            self.moonraker_class = FakeMoonraker if self.fake else MoonrakerConnection
+        return self.moonraker_class
 
     def reload(self):
         for listener in self.listeners:
             listener()
         if not self.running:
             return
-        rows = {r['id']: r for r in self.rows() if self.wanted(r) and (r.get('access_code') or self.fake)}
+        rows = {r['id']: r for r in self.rows() if self.wanted(r)}
         with self.lock:
             for id in list(self.connections):
                 row = rows.get(id)
                 conn = self.connections[id]
-                if not row or conn.key() != (row['host'], row['serial'], row['access_code'], row.get('preset', '')):
+                if not row or conn.key() != self.class_for(row).row_key(row):
                     conn.stop()
                     del self.connections[id]
             for id, row in rows.items():
                 if id not in self.connections:
-                    conn = self.connection_class(row, client_factory=self.client_factory)
+                    conn = self.class_for(row)(row, client_factory=self.client_factory)
                     self.connections[id] = conn
                     conn.start()
 

@@ -12,7 +12,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent))
 
-from printer_fixtures import H2D_REPORT, P1S_DELTAS, P1S_FULL  # noqa: E402
+import printer_moonraker  # noqa: E402
+from printer_fixtures import H2D_REPORT, P1S_DELTAS, P1S_FULL, U1_DETAILS, U1_STATUS  # noqa: E402
 from printer_status import merge, normalise  # noqa: E402
 
 NOW = 1_800_000_000.0
@@ -62,6 +63,13 @@ def build():
                 'preset': 'u1',
                 'connection': connection('not_configured', kind='', enabled=False),
                 'status': None,
+            },
+            {
+                'id': 'u1-live',
+                'name': 'Snapmaker U1 live',
+                'preset': 'u1',
+                'connection': connection('online', kind='moonraker'),
+                'status': printer_moonraker.normalise(copy.deepcopy(U1_STATUS), U1_DETAILS, NOW),
             },
         ],
         'now': '2027-01-15T08:00:00Z',

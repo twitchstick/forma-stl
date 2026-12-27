@@ -401,6 +401,192 @@
     "stale": false
    },
    "status": null
+  },
+  {
+   "id": "u1-live",
+   "name": "Snapmaker U1 live",
+   "preset": "u1",
+   "connection": {
+    "kind": "moonraker",
+    "enabled": true,
+    "state": "online",
+    "error": "",
+    "updated_at": "2027-01-15T08:00:00Z",
+    "stale": false
+   },
+   "status": {
+    "state": "RUNNING",
+    "state_label": "Printing",
+    "stage": "Printing",
+    "stage_id": 0,
+    "job": {
+     "name": "Lamp shade",
+     "file": "Lamp shade.gcode",
+     "percent": 37,
+     "remaining_minutes": 119,
+     "eta": "2027-01-15T09:59:00Z",
+     "layer": 88,
+     "total_layers": 240
+    },
+    "temperatures": {
+     "nozzles": [
+      {
+       "index": 0,
+       "current": 151.2,
+       "target": 150,
+       "label": "Toolhead 1"
+      },
+      {
+       "index": 1,
+       "current": 149.6,
+       "target": 150,
+       "label": "Toolhead 2"
+      },
+      {
+       "index": 2,
+       "current": 220.3,
+       "target": 220,
+       "label": "Toolhead 3"
+      },
+      {
+       "index": 3,
+       "current": 31,
+       "target": 0,
+       "label": "Toolhead 4"
+      }
+     ],
+     "bed": {
+      "current": 59.9,
+      "target": 60
+     },
+     "chamber": {
+      "current": 34.2,
+      "target": null
+     }
+    },
+    "active_nozzle": 2,
+    "fans": {
+     "part_cooling": 80,
+     "aux": null,
+     "chamber": 35,
+     "heatbreak": null
+    },
+    "speed": {
+     "level": null,
+     "name": null,
+     "percent": 100
+    },
+    "wifi_dbm": null,
+    "lights": [
+     {
+      "name": "Chamber light",
+      "mode": "on",
+      "on": true
+     }
+    ],
+    "nozzles": [
+     {
+      "index": 0,
+      "label": "Nozzle 1",
+      "diameter": 0.4,
+      "type": "Standard"
+     },
+     {
+      "index": 1,
+      "label": "Nozzle 2",
+      "diameter": 0.4,
+      "type": "Standard"
+     },
+     {
+      "index": 2,
+      "label": "Nozzle 3",
+      "diameter": 0.4,
+      "type": "High flow"
+     },
+     {
+      "index": 3,
+      "label": "Nozzle 4",
+      "diameter": 0.6,
+      "type": "Standard"
+     }
+    ],
+    "ams": {
+     "units": [
+      {
+       "id": 0,
+       "name": "Toolheads",
+       "slot": "Toolhead",
+       "humidity_level": null,
+       "humidity_percent": null,
+       "temperature": null,
+       "trays": [
+        {
+         "id": 0,
+         "unit": 0,
+         "material": "PLA",
+         "name": "Snapmaker PLA SnapSpeed",
+         "color": "#F1EEE8",
+         "remaining": null,
+         "empty": false,
+         "active": false,
+         "tracked": false
+        },
+        {
+         "id": 1,
+         "unit": 0,
+         "material": "PLA",
+         "name": "Snapmaker PLA Matte",
+         "color": "#2E6F62",
+         "remaining": null,
+         "empty": false,
+         "active": false,
+         "tracked": false
+        },
+        {
+         "id": 2,
+         "unit": 0,
+         "material": "PLA",
+         "name": "Polymaker PLA",
+         "color": "#E08A62",
+         "remaining": null,
+         "empty": false,
+         "active": true,
+         "tracked": false
+        },
+        {
+         "id": 3,
+         "unit": 0,
+         "material": null,
+         "name": null,
+         "color": null,
+         "remaining": null,
+         "empty": true,
+         "active": false,
+         "tracked": false
+        }
+       ]
+      }
+     ],
+     "external": null,
+     "active_tray": {
+      "unit": 0,
+      "tray": 2
+     }
+    },
+    "errors": {
+     "print_error": null,
+     "hms": [
+      {
+       "code": "0001-0523-0001-0037",
+       "module": "Toolhead 2",
+       "severity": "info",
+       "text": "Toolhead 2: Toolhead maintenance is recommended",
+       "url": ""
+      }
+     ]
+    },
+    "camera": "moonraker"
+   }
   }
  ],
  "now": "2027-01-15T08:00:00Z",
