@@ -27,6 +27,7 @@ from library_services import LibraryServices
 from makerworld_import import MakerWorldBridge
 from catalog_tools import register_catalog_tools
 from projects import register_projects
+from printer_status import PrinterMonitor
 from slicers import register_slicers
 from account import Account
 from source_import import SourceImports
@@ -511,6 +512,8 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
     register_catalog_tools(app, db, data, library, model, now)
     register_projects(app, db, data, library, model, now)
     register_slicers(app, db, data, library)
+    # Live printer status connects to printers only in the running server, never in tests.
+    app.extensions['printer_monitor'] = PrinterMonitor(db)
 
     @app.get('/api/watch')
     def watch_status():
@@ -751,6 +754,7 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
     if start_watcher:
         services.start()
         app.extensions['collection_schedules'].start()
+        app.extensions['printer_monitor'].start()
     return app
 
 
