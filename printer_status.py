@@ -31,24 +31,18 @@ STALE_AFTER = 60  # seconds without a report before status counts as stale
 MAX_REPORT = 1_000_000  # bytes; anything larger is ignored
 # The one message Forma may send to a printer. A constant: nothing is ever formatted into it.
 PUSHALL_PAYLOAD = b'{"pushing":{"sequence_id":"0","command":"pushall"}}'
-# P1 and A1 printers on authorization firmware reject pushall unless they are in
-# LAN-only/Developer Mode, and show HMS 0500_0500_0001_0007 ("MQTT command
-# verification failed") on their screen. They send full reports on their own, so
-# Forma never asks them. Any other printer that reports this code is not asked again.
-NO_PUSHALL_PREFIXES = ('p1', 'a1')
+# P1 and A1 printers on authorization firmware in cloud mode may show HMS
+# 0500_0500_0001_0007 ("MQTT command verification failed") after a pushall.
+# The owner chose full status anyway: an idle P1S sends almost nothing on its own.
 REJECTED_COMMAND_HMS = '0500_0500_0001_0007'
 # Printers without a chamber temperature sensor (they report a placeholder value).
 NO_CHAMBER_PREFIXES = ('p1', 'a1')
 
 
 HMS_KNOWN_TEXT = {
-    REJECTED_COMMAND_HMS: 'The printer rejected a command it could not verify (cloud mode). '
-    'Dismiss it on the printer screen; Forma no longer sends this printer status requests.',
+    REJECTED_COMMAND_HMS: 'The printer could not verify a command (cloud mode). On P1-series printers '
+    'Forma\u2019s read-only status request can cause this; it is harmless. Dismiss it on the printer screen.',
 }
-
-
-def asks_for_pushall(preset):
-    return not (preset or '').lower().startswith(NO_PUSHALL_PREFIXES)
 
 
 STATE_LABELS = {
@@ -174,11 +168,6 @@ def send_pushall(client, serial, gate=None):
         return False
     client.publish('device/' + serial + '/request', PUSHALL_PAYLOAD, qos=0)
     return True
-
-
-def payload_hms_codes(data):
-    p = data.get('print') if isinstance(data.get('print'), dict) else {}
-    return {e['code'] for e in hms_entries(p.get('hms'))}
 
 
 # ---------- Merging reports ----------
@@ -564,7 +553,6 @@ class BambuConnection:
         self.serial = printer['serial']
         self._code = printer['access_code']
         self.preset = printer.get('preset', '')
-        self.pushall_ok = asks_for_pushall(self.preset)
         self.port = printer.get('port', PORT)  # Only tests use another port.
         self.client_factory = client_factory or default_client_factory
         self.clock = clock
@@ -612,8 +600,7 @@ class BambuConnection:
             self.error = ''
             self.connected_at = self.clock()
         client.subscribe('device/' + self.serial + '/report', qos=0)
-        if self.pushall_ok:
-            send_pushall(client, self.serial, self.gate)
+        send_pushall(client, self.serial, self.gate)
 
     def on_message(self, client, userdata, message):
         self.handle_payload(message.payload)
@@ -633,9 +620,6 @@ class BambuConnection:
             if isinstance(data.get('device'), dict):
                 merge(self.report.setdefault('device', {}), data['device'])
             self.last_message = self.clock()
-            if self.pushall_ok and REJECTED_COMMAND_HMS in payload_hms_codes(data):
-                self.pushall_ok = False
-                log.info('Printer %s rejects status requests; relying on its own reports', self.id)
             if self.state != 'auth_failed':
                 self.state = 'online'
 
@@ -684,7 +668,7 @@ class BambuConnection:
                     break
                 with self.lock:
                     online, last = self.state == 'online', self.last_message or self.connected_at or 0
-                if online and self.pushall_ok and self.clock() - last > STALE_AFTER:
+                if online and self.clock() - last > STALE_AFTER:
                     # A quiet printer: one more full report, still at most every five minutes.
                     send_pushall(client, self.serial, self.gate)
             try:

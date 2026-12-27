@@ -418,20 +418,15 @@ class ReadOnlyTests(unittest.TestCase):
         self.assertEqual(status['job']['percent'], 42)
         self.assertEqual(status['temperatures']['nozzles'][0]['current'], 220.1)
 
-    def test_p1_series_is_never_asked_for_pushall(self):
-        # P1/A1 authorization firmware rejects pushall in cloud mode and shows HMS 0500_0500_0001_0007.
+    def test_p1s_is_asked_for_pushall_once(self):
+        # The owner chose full status for the P1S even though cloud-mode firmware may show HMS 0500_0500_0001_0007.
         client = FakeClient(messages=[P1S_FULL, *P1S_DELTAS[:2]])
-        conn = self.run_connection(client, lambda c: c.report.get('print', {}).get('layer_num') == 126, preset='p1s')
-        self.assertEqual(FakeClient.published, [])
-        self.assertFalse(conn.pushall_ok)
+        self.run_connection(client, lambda c: c.report.get('print', {}).get('layer_num') == 126, preset='p1s')
+        self.assertEqual(FakeClient.published, [('device/SER123/request', PUSHALL_PAYLOAD)])
 
-    def test_printer_rejecting_commands_is_not_asked_again(self):
-        conn = BambuConnection(
-            {'id': 'p1', 'host': '192.0.2.5', 'serial': 'SER123', 'access_code': 'Code1234', 'preset': 'h2d'}
-        )
-        self.assertTrue(conn.pushall_ok)
-        conn.handle_payload(json.dumps({'print': {'hms': [{'attr': 0x05000500, 'code': 0x00010007}]}}).encode())
-        self.assertFalse(conn.pushall_ok)
+    def test_rejected_command_hms_has_plain_text(self):
+        s = normalise({'print': {'hms': [{'attr': 0x05000500, 'code': 0x00010007}]}}, NOW, 'p1s')
+        self.assertIn('harmless', s['errors']['hms'][0]['text'])
 
     def test_p1s_placeholder_chamber_temperature_is_hidden(self):
         report = {'print': {'chamber_temper': 5, 'nozzle_temper': 21}}
