@@ -310,7 +310,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   ]);
   assert.deepEqual(
     $$('.ams-unit-heading').map((x) => x.textContent),
-    ['AMS AHumidity 18% · level 5/5 · 27.4°C', 'AMS BHumidity 41% · level 3/5 · 25°C', 'External spool']
+    ['AMS AHumidity 18% · 27.4°C', 'AMS BHumidity 41% · 25°C', 'External spool']
   );
   const trays = $$('.tray-row');
   assert.equal(trays.length, 9);
@@ -353,7 +353,6 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(rows('Temperatures'), [
     ['Nozzle', '220°Ctarget 220°C'],
     ['Bed', '60°Ctarget 60°C'],
-    ['Chamber', '31°C'],
   ]);
   assert.match($$('.live-panel h3').map((h) => h.textContent).join('|'), /Alerts · 2/);
   assert.match($('.alert-list').textContent, /Print error 0700_8011/);

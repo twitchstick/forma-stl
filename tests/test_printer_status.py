@@ -215,7 +215,7 @@ class NormaliseTests(unittest.TestCase):
             s['temperatures']['nozzles'], [{'index': 0, 'current': 219.6, 'target': 220, 'label': 'Nozzle'}]
         )
         self.assertEqual(s['temperatures']['bed'], {'current': 59.8, 'target': 60})
-        self.assertEqual(s['temperatures']['chamber'], {'current': 31, 'target': None})
+        self.assertEqual(s['temperatures']['chamber'], {'current': None, 'target': None})  # No P1S sensor.
         self.assertEqual(s['fans'], {'part_cooling': 100, 'aux': 67, 'chamber': 0, 'heatbreak': 100})
         self.assertEqual(s['speed'], {'level': 2, 'name': 'standard', 'percent': 100})
         self.assertEqual(s['wifi_dbm'], -48)
@@ -385,7 +385,7 @@ class ReadOnlyTests(unittest.TestCase):
             ],
         )
 
-    def run_connection(self, client, until, gate=None):
+    def run_connection(self, client, until, gate=None, preset='h2s'):
         clients = []
 
         def factory():
@@ -393,7 +393,7 @@ class ReadOnlyTests(unittest.TestCase):
             return client
 
         conn = BambuConnection(
-            {'id': 'p1', 'host': '192.0.2.5', 'serial': 'SER123', 'access_code': 'Code1234', 'preset': 'p1s'},
+            {'id': 'p1', 'host': '192.0.2.5', 'serial': 'SER123', 'access_code': 'Code1234', 'preset': preset},
             client_factory=factory,
             gate=gate or PushallGate(),
         )
@@ -417,6 +417,26 @@ class ReadOnlyTests(unittest.TestCase):
         self.assertTrue(connection['updated_at'].endswith('Z'))
         self.assertEqual(status['job']['percent'], 42)
         self.assertEqual(status['temperatures']['nozzles'][0]['current'], 220.1)
+
+    def test_p1_series_is_never_asked_for_pushall(self):
+        # P1/A1 authorization firmware rejects pushall in cloud mode and shows HMS 0500_0500_0001_0007.
+        client = FakeClient(messages=[P1S_FULL, *P1S_DELTAS[:2]])
+        conn = self.run_connection(client, lambda c: c.report.get('print', {}).get('layer_num') == 126, preset='p1s')
+        self.assertEqual(FakeClient.published, [])
+        self.assertFalse(conn.pushall_ok)
+
+    def test_printer_rejecting_commands_is_not_asked_again(self):
+        conn = BambuConnection(
+            {'id': 'p1', 'host': '192.0.2.5', 'serial': 'SER123', 'access_code': 'Code1234', 'preset': 'h2d'}
+        )
+        self.assertTrue(conn.pushall_ok)
+        conn.handle_payload(json.dumps({'print': {'hms': [{'attr': 0x05000500, 'code': 0x00010007}]}}).encode())
+        self.assertFalse(conn.pushall_ok)
+
+    def test_p1s_placeholder_chamber_temperature_is_hidden(self):
+        report = {'print': {'chamber_temper': 5, 'nozzle_temper': 21}}
+        self.assertIsNone(normalise(report, NOW, 'p1s')['temperatures']['chamber']['current'])
+        self.assertEqual(normalise(report, NOW, 'x1c')['temperatures']['chamber']['current'], 5)
 
     def test_wrong_access_code_reports_auth_failed(self):
         conn = self.run_connection(FakeClient(reason=5), lambda c: c.state == 'auth_failed')

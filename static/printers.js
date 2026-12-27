@@ -238,7 +238,7 @@ function printerCard(p) {
           ? `<p class="printer-times">${escapeHTML(s.stage)}</p>`
           : '') +
       (s
-        ? `<dl class="printer-temps">${nozzleTemps.join('')}<div><dt>Bed</dt><dd>${liveTemp(temps.bed)}</dd></div><div><dt>Chamber</dt><dd>${liveTemp(temps.chamber)}</dd></div></dl>`
+        ? `<dl class="printer-temps">${nozzleTemps.join('')}<div><dt>Bed</dt><dd>${liveTemp(temps.bed)}</dd></div>${temps.chamber && temps.chamber.current != null ? `<div><dt>Chamber</dt><dd>${liveTemp(temps.chamber)}</dd></div>` : ''}</dl>`
         : '') +
       (trays.length ? `<div class="ams-strip" aria-label="AMS filament">${trays.map((t) => swatch(t)).join('')}</div>` : '') +
       (alerts
@@ -419,7 +419,7 @@ function liveStats(p) {
     if (items.length) panels.push(alertsPanel);
     const nozzles = temps.nozzles || [];
     panels.push(
-      `<section class="live-panel"><h3>Temperatures</h3><dl class="live-grid">${nozzles.map((n) => row(n.label + (s.active_nozzle === n.index && nozzles.length > 1 ? ' · active' : ''), tempValue(n))).join('') || row('Nozzle', dash)}${row('Bed', tempValue(temps.bed))}${row('Chamber', tempValue(temps.chamber))}</dl></section>`
+      `<section class="live-panel"><h3>Temperatures</h3><dl class="live-grid">${nozzles.map((n) => row(n.label + (s.active_nozzle === n.index && nozzles.length > 1 ? ' · active' : ''), tempValue(n))).join('') || row('Nozzle', dash)}${row('Bed', tempValue(temps.bed))}${temps.chamber && temps.chamber.current != null ? row('Chamber', tempValue(temps.chamber)) : ''}</dl></section>`
     );
     const f = s.fans || {};
     panels.push(
@@ -438,7 +438,7 @@ function liveStats(p) {
         units
           .map(
             (u) =>
-              `<div class="ams-unit"><div class="ams-unit-heading"><strong>${escapeHTML(u.name)}</strong><span>${[u.humidity_percent != null ? 'Humidity ' + u.humidity_percent + '%' : '', u.humidity_level != null ? 'level ' + u.humidity_level + '/5' : '', u.temperature != null ? u.temperature + '°C' : ''].filter(Boolean).map(escapeHTML).join(' · ')}</span></div><ul class="tray-list">${u.trays.map((t) => trayRow(t, 'Slot ' + ((t.id ?? 0) + 1))).join('')}</ul></div>`
+              `<div class="ams-unit"><div class="ams-unit-heading"><strong>${escapeHTML(u.name)}</strong><span>${[u.humidity_percent != null ? 'Humidity ' + u.humidity_percent + '%' : '', u.humidity_percent == null && u.humidity_level != null ? 'Humidity level ' + u.humidity_level + '/5 (1 is wettest)' : '', u.temperature != null ? u.temperature + '°C' : ''].filter(Boolean).map(escapeHTML).join(' · ')}</span></div><ul class="tray-list">${u.trays.map((t) => trayRow(t, 'Slot ' + ((t.id ?? 0) + 1))).join('')}</ul></div>`
           )
           .join('') || '<p class="hint">No AMS reported.</p>'
       }${external ? `<div class="ams-unit"><div class="ams-unit-heading"><strong>External spool</strong></div><ul class="tray-list">${trayRow(external, 'Spool')}</ul></div>` : ''}</section>`
