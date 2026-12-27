@@ -76,6 +76,8 @@ w.fetch = async (url, opt = {}) => {
   if (url === '/api/printers' && method === 'POST') return response({ id: 'new' }, 201);
   if (url === '/api/printers/status') return response(status);
   if (url === '/api/projects') return response([]);
+  if (/^\/api\/printers\/\w+\/camera\.jpg\?check=\d+$/.test(url))
+    return response({ error: 'Can’t reach the camera on port 6000 (ConnectionRefusedError).' }, 503);
   if (url === '/api/printers/test')
     return response({ result: 'auth_failed', message: 'The printer refused the access code.' });
   throw Error('Unexpected request ' + method + ' ' + url);
@@ -251,9 +253,151 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   await settle();
   assert.equal($('#printer-dashboard-empty').hidden, true);
 
+  // ---------- Live printer page ----------
+  $('[data-printer-card="h2d"] .printer-camera').click();
+  await settle();
+  assert.equal(w.location.pathname, '/printers/h2d');
+  assert.equal($('#printer-dashboard').hidden, true);
+  assert.equal($('#printer-page').hidden, false);
+  assert.equal(w.document.title, 'Bambu Lab H2D · Forma');
+  const page = $('#printer-page');
+  // Absolutely no controls on a connected printer's page.
+  assert.equal(page.querySelectorAll('button, input, select, form').length, 0);
+  assert.match(page.querySelector('.readonly-chip').textContent, /Read-only/);
+  assert.deepEqual(
+    $$('.switch-printer span').map((x) => x.textContent),
+    ['Bambu Lab H2D', 'Bambu Lab P1S', 'Bambu Lab H2S', 'Snapmaker <U1>']
+  );
+  assert.equal($('.switch-printer.is-current').getAttribute('aria-current'), 'page');
+  const cam = $('#printer-live-img');
+  assert.equal(cam.getAttribute('src'), '/api/printers/h2d/camera.mjpeg');
+  assert.equal($('#printer-camera-message').textContent, 'Connecting to the camera…');
+  const rows = (title) => {
+    const panel = $$('.live-panel').find((x) => x.querySelector('h3').textContent.startsWith(title));
+    return [...panel.querySelectorAll('.live-row')].map((r) => [r.querySelector('dt').textContent, r.querySelector('dd').textContent]);
+  };
+  assert.equal($('.printer-live-heading h2').textContent, 'Bambu Lab H2D');
+  assert.equal($('.printer-stage').textContent, 'Printing');
+  assert.equal($('.live-job-name').textContent, 'Two-colour gear set');
+  assert.equal($('.live-job .printer-progress span').style.width, '68%');
+  const job = Object.fromEntries(rows('Print job'));
+  assert.equal(job.Progress, '68%');
+  assert.equal(job.Remaining, '2h 32m');
+  assert.ok(job.Finishes.length > 3);
+  assert.equal(job.Layer, '410of 602');
+  assert.equal(job.File, 'gears.gcode.3mf');
+  assert.deepEqual(rows('Temperatures'), [
+    ['Right nozzle', '250°Ctarget 250°C'],
+    ['Left nozzle · active', '158°Ctarget 220°C'],
+    ['Bed', '85°Ctarget 90°C'],
+    ['Chamber', '38°Coff'],
+  ]);
+  assert.deepEqual(rows('Fans'), [
+    ['Part cooling', '80%'],
+    ['Auxiliary', '53%'],
+    ['Chamber', '33%'],
+    ['Heatbreak', '100%'],
+  ]);
+  assert.equal($$('.live-fans .fan-meter span')[0].style.width, '80%');
+  assert.deepEqual(rows('Machine'), [
+    ['Speed', 'Sport124%'],
+    ['Chamber light', 'On'],
+    ['Work light', 'Off'],
+    ['Wi-Fi signal', '-61 dBmfair'],
+    ['Right nozzle', '0.4 mmHardened steel'],
+    ['Left nozzle', '0.6 mmHardened steel, high flow'],
+    ['Camera', 'Live video (RTSPS)'],
+  ]);
+  assert.deepEqual(
+    $$('.ams-unit-heading').map((x) => x.textContent),
+    ['AMS AHumidity 18% · level 5/5 · 27.4°C', 'AMS BHumidity 41% · level 3/5 · 25°C', 'External spool']
+  );
+  const trays = $$('.tray-row');
+  assert.equal(trays.length, 9);
+  assert.equal(trays[1].querySelector('strong').textContent, 'Slot 2 · PLA');
+  assert.ok(trays[1].classList.contains('is-active'));
+  assert.equal(trays[1].querySelector('.ams-swatch').style.getPropertyValue('--swatch'), '#2F9E94');
+  assert.equal(trays[1].querySelector('.tray-remaining small').textContent, '55%');
+  assert.equal(trays[5].querySelector('strong').textContent, 'Slot 2 · Empty');
+  assert.equal(trays[8].querySelector('strong').textContent, 'Spool · Empty');
+  const link = $('.alert-item a');
+  assert.equal(link.href, 'https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0C00_0300_0003_0008');
+  assert.equal(link.target, '_blank');
+  assert.equal(link.rel, 'noopener noreferrer');
+  assert.match(rows('Connection')[0][1], /^Online/);
+  // A failed stream falls back to snapshots, then explains why the camera is unavailable.
+  cam.dispatchEvent(new w.Event('error'));
+  assert.match(cam.getAttribute('src'), /^\/api\/printers\/h2d\/camera\.jpg\?t=\d+$/);
+  cam.dispatchEvent(new w.Event('error'));
+  await settle();
+  assert.equal(cam.hidden, true);
+  assert.equal(
+    $('#printer-camera-message').textContent,
+    'Camera unavailable. Can’t reach the camera on port 6000 (ConnectionRefusedError). Trying again shortly.'
+  );
+  // Polling refreshes the numbers but keeps the camera element.
+  status.printers[0].status.job.percent = 70;
+  w.document.dispatchEvent(new w.Event('forma:printers-changed'));
+  await settle();
+  assert.equal($('#printer-live-img'), cam);
+  assert.equal(Object.fromEntries(rows('Print job')).Progress, '70%');
+  // Switch printers without reloading.
+  $('.switch-printer[data-printer-open="p1s"]').click();
+  await settle();
+  assert.equal(w.location.pathname, '/printers/p1s');
+  assert.equal(w.document.title, 'Bambu Lab P1S · Forma');
+  assert.equal(cam.isConnected, false);
+  assert.equal($('#printer-live-img').getAttribute('src'), '/api/printers/p1s/camera.mjpeg');
+  assert.equal($('.printer-live-heading .printer-badge').textContent, 'Paused · no recent data');
+  assert.equal($('.printer-stage').textContent, 'Paused: filament ran out');
+  assert.deepEqual(rows('Temperatures'), [
+    ['Nozzle', '220°Ctarget 220°C'],
+    ['Bed', '60°Ctarget 60°C'],
+    ['Chamber', '31°C'],
+  ]);
+  assert.match($$('.live-panel h3').map((h) => h.textContent).join('|'), /Alerts · 2/);
+  assert.match($('.alert-list').textContent, /Print error 0700_8011/);
+  assert.equal($$('.ams-unit').length, 2);
+  assert.equal($$('.tray-row')[4].querySelector('strong').textContent, 'Spool · TPU');
+  // Back and forward work like any page.
+  w.history.back();
+  await settle();
+  assert.equal(w.location.pathname, '/printers/h2d');
+  assert.equal($('.printer-live-heading h2').textContent, 'Bambu Lab H2D');
+  // A printer that refused its code, and one with no connection.
+  $('.switch-printer[data-printer-open="h2s"]').click();
+  await settle();
+  assert.match($('.live-problem').textContent, /Access code refused.*refused the access code/);
+  assert.deepEqual(
+    $$('#printer-page button').map((b) => b.textContent),
+    ['Check connection settings']
+  );
+  $('.switch-printer[data-printer-open="u1"]').click();
+  await settle();
+  assert.equal($('.printer-live-heading h2').textContent, 'Snapmaker <U1>');
+  assert.equal($('#printer-page h2 u1'), null);
+  assert.equal($('#printer-camera-message').textContent, 'Connect this printer to see its camera.');
+  assert.equal($('#printer-live-img').getAttribute('src'), null);
+  assert.deepEqual(
+    $$('#printer-page button').map((b) => b.textContent),
+    ['Connect this printer']
+  );
+  // An unknown printer.
+  w.history.pushState({}, '', '/printers/gone');
+  w.dispatchEvent(new w.PopStateEvent('popstate'));
+  await settle();
+  assert.match($('#printer-page').textContent, /Printer not found/);
+  // Back to the dashboard; the live camera is closed.
+  $('[data-printers-back]').click();
+  await settle();
+  assert.equal(w.location.pathname, '/printers');
+  assert.equal($('#printer-page').hidden, true);
+  assert.equal($('#printer-dashboard').hidden, false);
+  assert.equal($$('img[src*="camera.mjpeg"]').length, 0);
+
   assert.deepEqual(errors, []);
   console.log(
-    'PASS: printer connection settings (write-only access code, test connection, save payload), Printers dashboard (cards, temperatures, AMS, alerts, snapshots, connect prompt, routing).'
+    'PASS: printer connection settings (write-only access code, test connection, save payload), Printers dashboard (cards, temperatures, AMS, alerts, snapshots, connect prompt, routing), live printer page (all stats, camera fallback, switching, no controls).'
   );
   dom.window.close();
 })().catch((e) => {

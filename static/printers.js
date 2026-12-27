@@ -318,6 +318,263 @@ $('#printer-grid').addEventListener('click', (e) => {
   if (typeof openPrinterPage === 'function') openPrinterPage(open.dataset.printerOpen);
 });
 
+// ---------- Live printer page ----------
+// Its own address (/printers/<id>), a large live camera and every reported value. No controls.
+let liveCamera = { id: null, mode: null, timers: [] };
+function openPrinterPage(id, { push = true } = {}) {
+  enterPrinters();
+  stopSnapshots();
+  $('#printer-dashboard').hidden = true;
+  $('#printer-page').hidden = false;
+  if (livePageId !== id) {
+    stopLiveCamera();
+    $('#printer-page-content').innerHTML = '';
+    $('#printer-page-content').dataset.printer = '';
+    window.scrollTo(0, 0);
+  }
+  liveMode = 'page';
+  livePageId = id;
+  if (push && location.pathname !== '/printers/' + id)
+    history.pushState({ printers: true, printer: id }, '', '/printers/' + id);
+  renderPrinterPage();
+  loadLiveStatus().then(schedulePoll);
+}
+function leavePrinterPage() {
+  if (liveMode !== 'page') return;
+  stopLiveCamera();
+  liveMode = null;
+  livePageId = null;
+  $('#printer-page').hidden = true;
+  $('#printer-page-content').innerHTML = '';
+  $('#printer-page-content').dataset.printer = '';
+}
+const pageBar = () =>
+  `<div class="model-page-bar printer-page-bar"><a class="back-link" href="/printers" data-printers-back>${typeof backIcon === 'string' ? backIcon : ''}Printers</a><span class="readonly-chip" title="Forma shows status and the camera; it never sends commands to your printers">Read-only</span></div>`;
+function switcher() {
+  return livePrinters
+    .map((p) => {
+      const state = liveState(p),
+        current = p.id === livePageId;
+      return `<a class="switch-printer${current ? ' is-current' : ''}" href="/printers/${escapeHTML(p.id)}" data-printer-open="${escapeHTML(p.id)}"${current ? ' aria-current="page"' : ''}><i class="switch-dot badge-${state.key}"></i><span>${escapeHTML(p.name)}</span><small>${escapeHTML(state.label)}</small></a>`;
+    })
+    .join('');
+}
+function row(label, value, extra = '') {
+  return `<div class="live-row${extra}"><dt>${escapeHTML(label)}</dt><dd>${value}</dd></div>`;
+}
+const dash = '<span class="live-none">—</span>';
+function tempValue(t) {
+  if (!t || t.current == null) return dash;
+  return `<strong>${Math.round(t.current)}°C</strong>${t.target ? `<small>target ${Math.round(t.target)}°C</small>` : t.target === 0 ? '<small>off</small>' : ''}`;
+}
+function fanValue(percent) {
+  if (percent == null) return dash;
+  return `<span class="fan-meter"><span data-progress="${percent}"></span></span><strong>${percent}%</strong>`;
+}
+function wifiText(dbm) {
+  if (dbm == null) return dash;
+  const quality = dbm >= -60 ? 'strong' : dbm >= -70 ? 'fair' : 'weak';
+  return `<strong>${dbm} dBm</strong><small>${quality}</small>`;
+}
+function trayRow(t, label) {
+  return `<li class="tray-row${t.active ? ' is-active' : ''}">${swatch(t, true)}<div class="tray-text"><strong>${escapeHTML(label)} · ${escapeHTML(t.material || 'Empty')}</strong><small>${escapeHTML([t.name, t.color, t.active ? 'in use' : ''].filter(Boolean).join(' · '))}</small></div><div class="tray-remaining">${t.remaining != null ? `<span class="fan-meter"><span data-progress="${t.remaining}"></span></span><small>${t.remaining}%</small>` : `<small>${t.empty ? '' : 'Unknown'}</small>`}</div></li>`;
+}
+function liveStats(p) {
+  const state = liveState(p),
+    s = p.status,
+    c = p.connection || {};
+  const heading = `<header class="printer-live-heading"><div><h2>${escapeHTML(p.name)}</h2><p class="printer-stage">${escapeHTML(s?.stage || (s ? s.state_label || '' : ''))}</p></div>${badge(p)}</header>`;
+  if (state.key === 'none' || state.key === 'off')
+    return (
+      heading +
+      `<section class="live-panel"><h3>Not connected</h3><div class="printer-connect"><p>${state.key === 'none' ? 'Connect this printer over your network to see its status and camera here. Forma only reads; it never controls the printer.' : 'Live status is turned off for this printer.'}</p><button class="button primary" data-connect-printer="${escapeHTML(p.id)}">${state.key === 'none' ? 'Connect this printer' : 'Turn on live status'}</button></div></section>`
+    );
+  const panels = [];
+  if (!s || c.state !== 'online')
+    panels.push(
+      `<section class="live-panel live-problem"><h3>${escapeHTML(state.label)}</h3><p>${escapeHTML(c.error || (state.key === 'connecting' ? 'Waiting for the printer to report its status.' : 'The printer is not answering.'))}</p>${c.state === 'auth_failed' ? `<button class="button secondary" data-connect-printer="${escapeHTML(p.id)}">Check connection settings</button>` : ''}${s ? '<p class="hint">Showing the last values received.</p>' : ''}</section>`
+    );
+  if (s) {
+    const job = s.job || {},
+      temps = s.temperatures || {},
+      active = isActive(p);
+    panels.push(
+      `<section class="live-panel live-job"><h3>Print job</h3>${active || job.name ? `<p class="live-job-name">${escapeHTML(job.name || job.file || 'Untitled job')}</p>` : '<p class="live-job-name is-idle">No print running</p>'}${active ? progressBar(s, 'Print progress') : ''}<dl class="live-grid">${row('Progress', job.percent != null ? `<strong>${job.percent}%</strong>` : dash)}${row('Remaining', job.remaining_minutes ? `<strong>${escapeHTML(liveDuration(job.remaining_minutes))}</strong>` : dash)}${row('Finishes', job.eta && active ? `<strong>${escapeHTML(liveEta(job.eta))}</strong>` : dash)}${row('Layer', job.layer != null && job.total_layers ? `<strong>${job.layer}</strong><small>of ${job.total_layers}</small>` : dash)}${row('Stage', s.stage ? escapeHTML(s.stage) : dash)}${row('File', job.file ? `<span class="live-file">${escapeHTML(job.file)}</span>` : dash)}</dl></section>`
+    );
+    const nozzles = temps.nozzles || [];
+    panels.push(
+      `<section class="live-panel"><h3>Temperatures</h3><dl class="live-grid">${nozzles.map((n) => row(n.label + (s.active_nozzle === n.index && nozzles.length > 1 ? ' · active' : ''), tempValue(n))).join('') || row('Nozzle', dash)}${row('Bed', tempValue(temps.bed))}${row('Chamber', tempValue(temps.chamber))}</dl></section>`
+    );
+    const f = s.fans || {};
+    panels.push(
+      `<section class="live-panel"><h3>Fans</h3><dl class="live-grid live-fans">${row('Part cooling', fanValue(f.part_cooling))}${row('Auxiliary', fanValue(f.aux))}${row('Chamber', fanValue(f.chamber))}${row('Heatbreak', fanValue(f.heatbreak))}</dl></section>`
+    );
+    const speed = s.speed || {},
+      lights = s.lights || [],
+      nozzleInfo = s.nozzles || [];
+    panels.push(
+      `<section class="live-panel"><h3>Machine</h3><dl class="live-grid">${row('Speed', speed.name ? `<strong>${escapeHTML(speed.name[0].toUpperCase() + speed.name.slice(1))}</strong>${speed.percent ? `<small>${speed.percent}%</small>` : ''}` : dash)}${lights.length ? lights.map((l) => row(l.name, `<strong>${l.on ? 'On' : 'Off'}</strong>${l.mode === 'flashing' ? '<small>flashing</small>' : ''}`)).join('') : row('Lights', dash)}${row('Wi-Fi signal', wifiText(s.wifi_dbm))}${nozzleInfo.length ? nozzleInfo.map((n) => row(nozzleInfo.length > 1 ? (n.index === 0 ? 'Right nozzle' : 'Left nozzle') : 'Nozzle', n.diameter || n.type ? `<strong>${n.diameter ? n.diameter + ' mm' : ''}</strong><small>${escapeHTML(n.type || '')}</small>` : dash)).join('') : row('Nozzle', dash)}${row('Camera', escapeHTML(s.camera === 'rtsp' ? 'Live video (RTSPS)' : 'Picture stream'))}</dl></section>`
+    );
+    const units = s.ams?.units || [],
+      external = s.ams?.external;
+    panels.push(
+      `<section class="live-panel live-ams"><h3>Filament</h3>${
+        units
+          .map(
+            (u) =>
+              `<div class="ams-unit"><div class="ams-unit-heading"><strong>${escapeHTML(u.name)}</strong><span>${[u.humidity_percent != null ? 'Humidity ' + u.humidity_percent + '%' : '', u.humidity_level != null ? 'level ' + u.humidity_level + '/5' : '', u.temperature != null ? u.temperature + '°C' : ''].filter(Boolean).map(escapeHTML).join(' · ')}</span></div><ul class="tray-list">${u.trays.map((t) => trayRow(t, 'Slot ' + ((t.id ?? 0) + 1))).join('')}</ul></div>`
+          )
+          .join('') || '<p class="hint">No AMS reported.</p>'
+      }${external ? `<div class="ams-unit"><div class="ams-unit-heading"><strong>External spool</strong></div><ul class="tray-list">${trayRow(external, 'Spool')}</ul></div>` : ''}</section>`
+    );
+    const errors = s.errors || {},
+      items = [
+        ...(errors.print_error
+          ? [`<li class="alert-item"><strong>Print error ${escapeHTML(errors.print_error.code)}</strong><small>${escapeHTML(errors.print_error.text)}</small></li>`]
+          : []),
+        ...(errors.hms || []).map(
+          (h) =>
+            `<li class="alert-item severity-${escapeHTML(h.severity)}"><strong>${wikiLink(h)}</strong><small>${escapeHTML(h.text)}</small></li>`
+        ),
+      ];
+    panels.push(
+      `<section class="live-panel${items.length ? ' has-alerts' : ''}"><h3>Alerts${items.length ? ' · ' + items.length : ''}</h3>${items.length ? `<ul class="alert-list">${items.join('')}</ul>` : '<p class="hint">No errors or HMS messages.</p>'}</section>`
+    );
+  }
+  panels.push(
+    `<section class="live-panel"><h3>Connection</h3><dl class="live-grid">${row('Status', `<strong>${escapeHTML({ online: 'Online', offline: 'Offline', connecting: 'Connecting', auth_failed: 'Access code refused' }[c.state] || c.state || '')}</strong>${c.stale ? '<small>no recent data</small>' : ''}`)}${row('Last update', `<strong>${escapeHTML(liveAgo(c.updated_at))}</strong>`)}${row('Type', 'Bambu Lab LAN, read-only')}</dl></section>`
+  );
+  return heading + `<div class="live-panels">${panels.join('')}</div>`;
+}
+function renderPrinterPage() {
+  const root = $('#printer-page-content'),
+    p = livePrinters.find((x) => x.id === livePageId);
+  if (!p) {
+    stopLiveCamera();
+    root.dataset.printer = '';
+    root.innerHTML =
+      pageBar() +
+      (liveLoaded
+        ? '<section class="empty-state"><h2>Printer not found</h2><p>It may have been removed from My printers.</p></section>'
+        : '<p class="hint">Loading printer…</p>');
+    return;
+  }
+  if (root.dataset.printer !== p.id) {
+    root.dataset.printer = p.id;
+    root.innerHTML =
+      pageBar() +
+      `<nav class="printer-switcher" aria-label="Switch printer"></nav><div class="printer-live-layout"><section class="printer-live-media" aria-label="Camera"><div class="printer-live-camera"><img id="printer-live-img" alt="Live camera of ${escapeHTML(p.name)}" hidden><p id="printer-camera-message" class="camera-message" role="status">Connecting to the camera…</p></div><p class="camera-meta" id="printer-camera-meta"></p></section><div id="printer-live-stats" class="printer-live-stats"></div></div>`;
+    liveCamera.id = null;
+  }
+  root.querySelector('.printer-switcher').innerHTML = switcher();
+  root.querySelector('#printer-live-stats').innerHTML = liveStats(p);
+  document.title = p.name + ' · Forma';
+  paintLive(root);
+  if (hasCamera(p)) {
+    if (liveCamera.id !== p.id && document.visibilityState !== 'hidden') startLiveCamera(p);
+  } else {
+    stopLiveCamera();
+    cameraMessage(
+      p.connection?.state === 'not_configured'
+        ? 'Connect this printer to see its camera.'
+        : 'Live status is off for this printer, so the camera is off too.'
+    );
+  }
+}
+function cameraMessage(text) {
+  const msg = $('#printer-camera-message'),
+    img = $('#printer-live-img');
+  if (!msg) return;
+  msg.textContent = text;
+  msg.hidden = !text;
+  if (img && text && liveCamera.mode !== 'stream') img.hidden = true;
+}
+function cameraTimer(fn, ms) {
+  liveCamera.timers.push(setTimeout(fn, ms));
+}
+function stopLiveCamera() {
+  liveCamera.timers.forEach(clearTimeout);
+  const img = $('#printer-live-img');
+  if (img) {
+    img.onload = img.onerror = null;
+    // Dropping the address closes the stream, freeing its slot on the server.
+    img.removeAttribute('src');
+  }
+  liveCamera = { id: null, mode: null, timers: [] };
+}
+function startLiveCamera(p) {
+  stopLiveCamera();
+  const img = $('#printer-live-img');
+  if (!img) return;
+  liveCamera.id = p.id;
+  liveCamera.mode = 'stream';
+  cameraMessage('Connecting to the camera…');
+  const shown = () => {
+    img.hidden = false;
+    cameraMessage('');
+    $('#printer-camera-meta').textContent =
+      liveCamera.mode === 'stream' ? 'Live camera' : 'Camera snapshot · refreshes every 2 seconds';
+  };
+  img.onload = shown;
+  img.onerror = () => liveCamera.id === p.id && snapshotCamera(p);
+  img.src = '/api/printers/' + encodeURIComponent(p.id) + '/camera.mjpeg';
+  // Some browsers never report the first frame of a stream; check for a picture instead.
+  const check = () => {
+    if (liveCamera.id !== p.id || liveCamera.mode !== 'stream') return;
+    if (img.naturalWidth > 0) shown();
+    else cameraTimer(check, 1000);
+  };
+  cameraTimer(check, 1000);
+  // The server ends long streams; start a fresh one before that.
+  cameraTimer(() => liveCamera.id === p.id && liveCamera.mode === 'stream' && startLiveCamera(p), 25 * 60 * 1000);
+}
+function snapshotCamera(p) {
+  const img = $('#printer-live-img');
+  if (!img || liveCamera.id !== p.id) return;
+  liveCamera.mode = 'snapshot';
+  const url = '/api/printers/' + encodeURIComponent(p.id) + '/camera.jpg';
+  img.onload = () => {
+    if (liveCamera.id !== p.id) return;
+    img.hidden = false;
+    cameraMessage('');
+    $('#printer-camera-meta').textContent = 'Camera snapshot · refreshes every 2 seconds';
+    cameraTimer(() => liveCamera.id === p.id && (img.src = url + '?t=' + Date.now()), 2000);
+  };
+  img.onerror = async () => {
+    if (liveCamera.id !== p.id) return;
+    liveCamera.mode = 'unavailable';
+    let reason = 'The camera is not available right now.';
+    try {
+      await api(url + '?check=' + Date.now());
+    } catch (error) {
+      reason = error.message;
+    }
+    if (liveCamera.id !== p.id) return;
+    img.hidden = true;
+    cameraMessage('Camera unavailable. ' + reason + ' Trying again shortly.');
+    $('#printer-camera-meta').textContent = '';
+    cameraTimer(() => liveCamera.id === p.id && snapshotCamera(p), 10000);
+  };
+  img.src = url + '?t=' + Date.now();
+}
+function pauseLiveCamera() {
+  if (liveMode === 'page') stopLiveCamera();
+}
+function resumeLiveCamera() {
+  const p = liveMode === 'page' && livePrinters.find((x) => x.id === livePageId);
+  if (p && hasCamera(p)) startLiveCamera(p);
+}
+$('#printer-page-content').addEventListener('click', (e) => {
+  const open = e.target.closest('[data-printer-open]'),
+    back = e.target.closest('[data-printers-back]'),
+    connect = e.target.closest('[data-connect-printer]');
+  if (connect) return openPrinters(connect.dataset.connectPrinter);
+  if ((!open && !back) || e.metaKey || e.ctrlKey || e.shiftKey || e.button > 0) return;
+  e.preventDefault();
+  if (back) return openPrinterDashboard();
+  if (open.dataset.printerOpen !== livePageId) openPrinterPage(open.dataset.printerOpen);
+});
+
 // The sidebar shows how many printers are busy; deep links open straight away.
 loadLiveStatus().catch(() => {});
 if (location.pathname.startsWith('/printers')) printerRoute();
