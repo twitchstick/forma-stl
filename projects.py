@@ -1,12 +1,10 @@
 """Project board: print projects, each split into plates that move through stages."""
 
-import math
 import uuid
-import zipfile
 from pathlib import Path
-from xml.etree import ElementTree
-from flask import abort, jsonify, request, send_from_directory
+from flask import abort, jsonify, request, send_file, send_from_directory
 from catalog_tools import text
+from file_plates import MAX_MINUTES, file_plates, plate_picture, slice_plates
 
 STAGES = ('Backlog', 'Ready', 'Queued', 'Printing', 'Done', 'Failed')
 # Label colors only. A fixed palette keeps every label readable on light and dark backgrounds.
@@ -24,11 +22,6 @@ PROJECT_COLORS = (
 )
 MAX_PROJECTS = 500
 MAX_PLATES = 1000  # per project
-MAX_MINUTES = 20000
-# Print-time reads only the slicer's small summary file, never the meshes.
-SLICE_INFO = 'metadata/slice_info.config'
-MAX_SLICE_INFO = 2 * 1024 * 1024
-MAX_ZIP_ENTRIES = 5000  # The same entry bound model analysis uses.
 
 
 def flag(value):
@@ -90,46 +83,12 @@ def reference(value):
     return value.strip()[:100] or None
 
 
-def slice_plates(path):
-    """Plates in a Bambu Studio / Orca sliced 3MF as [{index, minutes}], or [] when unsliced or unreadable."""
-    try:
-        with zipfile.ZipFile(path) as z:
-            entries = z.infolist()
-            if len(entries) > MAX_ZIP_ENTRIES:
-                return []
-            info = next((i for i in entries if i.filename.lower() == SLICE_INFO), None)
-            if not info or info.file_size > MAX_SLICE_INFO:
-                return []
-            with z.open(info) as stream:
-                # The stored size can lie; never decompress more than the bound.
-                body = stream.read(MAX_SLICE_INFO + 1)
-        if len(body) > MAX_SLICE_INFO or b'<!DOCTYPE' in body or b'<!ENTITY' in body:
-            return []
-        root = ElementTree.fromstring(body)
-    except (
-        OSError,
-        zipfile.BadZipFile,
-        zipfile.LargeZipFile,
-        ElementTree.ParseError,
-        ValueError,
-        RuntimeError,
-        EOFError,
-    ):
-        return []
-    plates = []
-    for n, plate in enumerate(root.iter('plate'), 1):
-        meta = {m.get('key'): m.get('value') for m in plate.findall('metadata')}
-        try:
-            index = int(meta.get('index') or n)
-            seconds = float(meta.get('prediction') or 0)
-        except ValueError:
-            continue
-        if not math.isfinite(seconds) or seconds <= 0:
-            continue
-        minutes = math.ceil(seconds / 60)
-        if minutes <= MAX_MINUTES:
-            plates.append({'index': index, 'minutes': minutes})
-    return plates
+def plate_number(value):
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 999:
+        raise ValueError('Use a plate number from 1 to 999.')
+    return value
 
 
 def reorder(items, id, position):
@@ -170,6 +129,48 @@ def register_projects(app, db, data, library, model, now):
         CREATE INDEX IF NOT EXISTS plates_board ON plates(project_id,stage,position);
         ''')
 
+    known = {}  # file id -> ((size, mtime), plates): a board refresh must not touch the share again
+
+    def disk_path(f):
+        """The file on disk, or None when it is missing or outside the folders Forma may read."""
+        try:
+            path = Path(f['path']).resolve()
+            root = library if f['external'] else data / 'files'
+            return path if path.suffix.lower() == '.3mf' and path.is_relative_to(root) and path.is_file() else None
+        except OSError:
+            return None
+
+    def plates_in(f):
+        stamp = (f['size'], f['mtime_ns'], f['path'])
+        saved = known.get(f['id'])
+        if saved and saved[0] == stamp:
+            return saved[1]
+        path = disk_path(f)
+        found = file_plates(path) if path else []
+        if path:  # A share that is briefly away should be tried again.
+            if len(known) > 2000:
+                known.clear()
+            known[f['id']] = (stamp, found)
+        return found
+
+    def plate_source(c, plate):
+        """The 3MF a card stands for: its own file, or its model's only 3MF."""
+        if plate['file_id']:
+            rows = c.execute('SELECT * FROM files WHERE id=?', (plate['file_id'],)).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT * FROM files WHERE model_id=? AND kind='model' AND lower(name) LIKE '%.3mf' LIMIT 2",
+                (plate['model_id'],),
+            ).fetchall()
+        return dict(rows[0]) if len(rows) == 1 and rows[0]['name'].lower().endswith('.3mf') else None
+
+    def model_file(id):
+        with db() as c:
+            f = c.execute("SELECT * FROM files WHERE id=? AND kind='model'", (id,)).fetchone()
+        if not f:
+            abort(404, 'File not found.')
+        return dict(f)
+
     @app.get('/projects')
     def projects_page():
         # The board is drawn in the browser; its address loads the app shell.
@@ -187,7 +188,25 @@ def register_projects(app, db, data, library, model, now):
                 'FROM plates pl LEFT JOIN printers pr ON pl.printer_id=pr.id LEFT JOIN models m ON pl.model_id=m.id '
                 'LEFT JOIN files f ON pl.file_id=f.id ORDER BY pl.position,pl.created_at'
             ):
-                plates.setdefault(r['project_id'], []).append(dict(r))
+                plates.setdefault(r['project_id'], []).append({**dict(r), 'live_percent': None, 'printed': None})
+            by_id = {pl['id']: pl for group in plates.values() for pl in group}
+            # What the printers reported about each plate; the newest print wins.
+            for r in c.execute(
+                "SELECT plate_id,state,percent,ended_at,printer_name FROM print_jobs WHERE plate_id IS NOT NULL AND state IN ('printing','paused','success') ORDER BY started_at"
+            ):
+                pl = by_id.get(r['plate_id'])
+                if pl and r['state'] == 'success':
+                    pl['printed'] = {'at': r['ended_at'], 'printer': r['printer_name']}
+                elif pl:
+                    pl['live_percent'] = r['percent'] or 0
+            wanted = {p['id'] for p in projects}
+            loose = [pl for id in wanted for pl in plates.get(id, []) if not pl['file_plate'] and pl['model_id']]
+            sources = {pl['id']: plate_source(c, pl) for pl in loose}
+        for pl in loose:
+            # A card for a whole file that really holds several plates can be split into them.
+            source = sources[pl['id']]
+            pl['file_plates'] = len(plates_in(source)) if source else 0
+            pl['source_file_id'] = source['id'] if source else None
         for p in projects:
             p['archived'] = bool(p['archived'])
             p['plates'] = plates.get(p['id'], [])
@@ -259,6 +278,10 @@ def register_projects(app, db, data, library, model, now):
                     raise ValueError('Choose a file that belongs to the selected model.')
             elif not model_id:
                 model_id = f[0]
+        # A plate number belongs to its file; choosing another file drops it.
+        number = plate_number(p['file_plate']) if 'file_plate' in p else old.get('file_plate')
+        if not file_id or (old and 'file_plate' not in p and file_id != old.get('file_id')):
+            number = None
         if printer_id and not c.execute('SELECT id FROM printers WHERE id=?', (printer_id,)).fetchone():
             raise ValueError('Choose one of your printers.')
         return {
@@ -268,7 +291,31 @@ def register_projects(app, db, data, library, model, now):
             'printer_id': printer_id,
             'print_minutes': minutes,
             'notes': notes,
+            'file_plate': number,
         }
+
+    def insert_plate(c, project_id, stage, values):
+        id = str(uuid.uuid4())
+        row = {
+            'id': id,
+            'project_id': project_id,
+            **values,
+            'stage': stage,
+            'position': len(group(c, project_id, stage)),
+            'created_at': now(),
+            'updated_at': now(),
+        }
+        c.execute(
+            'INSERT INTO plates(' + ','.join(row) + ') VALUES (' + ','.join('?' * len(row)) + ')', tuple(row.values())
+        )
+        return id
+
+    def room_for(c, project_id, count):
+        if (
+            c.execute('SELECT count(*) FROM plates WHERE project_id=?', (project_id,)).fetchone()[0] + count
+            > MAX_PLATES
+        ):
+            raise ValueError('Keep up to ' + str(MAX_PLATES) + ' plates in one project.')
 
     def existing_project(c, id):
         if not c.execute('SELECT id FROM projects WHERE id=?', (id,)).fetchone():
@@ -281,31 +328,67 @@ def register_projects(app, db, data, library, model, now):
             existing_project(c, id)
             values = plate_values(c, p)
             stage = stage_value(p.get('stage', 'Backlog'))
-            if c.execute('SELECT count(*) FROM plates WHERE project_id=?', (id,)).fetchone()[0] >= MAX_PLATES:
-                raise ValueError('Keep up to ' + str(MAX_PLATES) + ' plates in one project.')
-            plate_id = str(uuid.uuid4())
+            room_for(c, id, 1)
             ids = group(c, id, stage)
-            c.execute(
-                'INSERT INTO plates(id,project_id,title,model_id,file_id,printer_id,print_minutes,stage,position,notes,created_at,updated_at) '
-                'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                (
-                    plate_id,
-                    id,
-                    values['title'],
-                    values['model_id'],
-                    values['file_id'],
-                    values['printer_id'],
-                    values['print_minutes'],
-                    stage,
-                    len(ids),
-                    values['notes'],
-                    now(),
-                    now(),
-                ),
-            )
+            plate_id = insert_plate(c, id, stage, values)
             if 'position' in p:
                 renumber(c, reorder(ids + [plate_id], plate_id, position_value(p['position'])))
         return jsonify(id=plate_id), 201
+
+    @app.post('/api/projects/<id>/file-plates')
+    def add_file_plates(id):
+        """One card per plate of a 3MF. Plates of this file already in the project are left as they are."""
+        p = request.get_json()
+        if not isinstance(p, dict) or not isinstance(p.get('file_id'), str):
+            raise ValueError('Choose a 3MF file.')
+        f = model_file(p['file_id'])
+        found = {pl['index']: pl for pl in plates_in(f)}
+        numbers = p.get('plates', list(found))
+        if not isinstance(numbers, list) or not numbers or any(type(n) is not int or n not in found for n in numbers):
+            raise ValueError('Choose plates that are in this file.')
+        with db() as c:
+            existing_project(c, id)
+            stage = stage_value(p.get('stage', 'Ready'))
+            seen = {}
+            shared = {
+                'file_id': f['id'],
+                'model_id': f['model_id'],
+                'printer_id': p.get('printer_id'),
+                'notes': p.get('notes', ''),
+            }
+            if p.get('replace'):
+                old = c.execute('SELECT * FROM plates WHERE id=? AND project_id=?', (p['replace'], id)).fetchone()
+                if not old or old['model_id'] != f['model_id']:
+                    raise ValueError('That card has changed. Reload and try again.')
+                shared.update(printer_id=old['printer_id'], notes=old['notes'])
+                # One card cannot say which of its plates were printed, so only recorded prints count.
+                stage = old['stage'] if old['stage'] in ('Backlog', 'Ready', 'Queued') else 'Ready'
+                # Prints Forma recorded for the old card, by plate number; the newest one counts.
+                seen = {
+                    r['plate_number']: dict(r)
+                    for r in c.execute(
+                        'SELECT id,plate_number,state FROM print_jobs WHERE plate_id=? AND plate_number IS NOT NULL '
+                        "AND state IN ('success','printing','paused') ORDER BY started_at",
+                        (old['id'],),
+                    )
+                }
+                c.execute('DELETE FROM plates WHERE id=?', (old['id'],))
+                renumber(c, group(c, id, old['stage']))
+            have = {
+                r[0] for r in c.execute('SELECT file_plate FROM plates WHERE project_id=? AND file_id=?', (id, f['id']))
+            }
+            new = [found[n] for n in sorted(set(numbers)) if n not in have]
+            room_for(c, id, len(new))
+            for pl in new:
+                values = plate_values(
+                    c, {**shared, 'title': pl['title'], 'print_minutes': pl['minutes'], 'file_plate': pl['index']}
+                )
+                job = seen.get(pl['index'])
+                where = stage if not job else 'Done' if job['state'] == 'success' else 'Printing'
+                plate_id = insert_plate(c, id, where, values)
+                if job:
+                    c.execute('UPDATE print_jobs SET plate_id=? WHERE id=?', (plate_id, job['id']))
+        return jsonify(added=len(new), skipped=len(set(numbers)) - len(new)), 201
 
     @app.patch('/api/plates/<id>')
     def edit_plate(id):
@@ -321,7 +404,7 @@ def register_projects(app, db, data, library, model, now):
                     raise ValueError('Choose an existing project.')
             stage = stage_value(p['stage']) if 'stage' in p else old['stage']
             c.execute(
-                'UPDATE plates SET title=?,model_id=?,file_id=?,printer_id=?,print_minutes=?,notes=?,project_id=?,stage=?,updated_at=? WHERE id=?',
+                'UPDATE plates SET title=?,model_id=?,file_id=?,printer_id=?,print_minutes=?,notes=?,file_plate=?,project_id=?,stage=?,updated_at=? WHERE id=?',
                 (*values.values(), project_id, stage, now(), id),
             )
             moved = (project_id, stage) != (old['project_id'], old['stage'])
@@ -347,18 +430,21 @@ def register_projects(app, db, data, library, model, now):
     @app.get('/api/files/<id>/print-time')
     def print_time(id):
         """Best-effort estimate from a sliced 3MF. Anything else is {minutes: null}, never an error."""
-        with db() as c:
-            f = c.execute("SELECT * FROM files WHERE id=? AND kind='model'", (id,)).fetchone()
-        if not f:
-            abort(404, 'File not found.')
-        plates = []
-        try:
-            path = Path(f['path']).resolve()
-            root = library if f['external'] else data / 'files'
-            if path.suffix.lower() == '.3mf' and path.is_relative_to(root) and path.is_file():
-                plates = slice_plates(path)
-        except OSError:
-            plates = []
+        path = disk_path(model_file(id))
+        plates = slice_plates(path) if path else []
         chosen = request.args.get('plate', '')
         pick = next((p for p in plates if str(p['index']) == chosen), plates[0] if plates else None)
         return jsonify(minutes=pick['minutes'] if pick else None, plate=pick['index'] if pick else None, plates=plates)
+
+    @app.get('/api/files/<id>/plates')
+    def list_file_plates(id):
+        """The plates inside a 3MF. Any other file simply has none."""
+        return jsonify(plates=plates_in(model_file(id)))
+
+    @app.get('/api/files/<id>/plates/<int:number>/picture')
+    def file_plate_picture(id, number):
+        path = disk_path(model_file(id))
+        picture = plate_picture(path, number, data / 'thumbnails') if path and 1 <= number <= 999 else None
+        if not picture:
+            abort(404, 'No picture of this plate.')
+        return send_file(picture, mimetype='image/png', conditional=True)

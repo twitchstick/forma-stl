@@ -31,8 +31,15 @@ def _baseline(c):
     pass
 
 
+def _plate_numbers(c):
+    # Which plate of a multi-plate 3MF a card, or a recorded print, stands for.
+    add_columns(c, 'plates', {'file_plate': 'INTEGER'})
+    add_columns(c, 'print_jobs', {'plate_number': 'INTEGER'})
+
+
 MIGRATIONS = [
     (1, 'Baseline schema', _baseline),
+    (2, 'Plate numbers on project plates and recorded prints', _plate_numbers),
 ]
 LATEST = MIGRATIONS[-1][0]
 

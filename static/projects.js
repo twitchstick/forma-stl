@@ -32,7 +32,8 @@ const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 function paintColors(root) {
   root.querySelectorAll('[data-color]').forEach((el) => el.style.setProperty('--project-color', el.dataset.color));
 }
-async function loadBoard() {
+// quiet: a refresh nobody asked for, which leaves the page alone when nothing changed.
+async function loadBoard({ quiet = false } = {}) {
   const load = ++boardLoad;
   try {
     const [projects, printers] = await Promise.all([
@@ -40,9 +41,11 @@ async function loadBoard() {
       api('/api/printers'),
     ]);
     if (load !== boardLoad) return;
+    const same = JSON.stringify([projects, printers]) === JSON.stringify([boardProjects, boardPrinters]);
     boardProjects = projects;
     boardPrinters = printers;
     $('#board-message').hidden = true;
+    if (quiet && same) return;
     renderBoard();
   } catch (error) {
     $('#board-message').textContent = 'Could not load your projects. ' + error.message;
@@ -69,7 +72,10 @@ function closeBoard() {
   $('#projects-button').classList.remove('active');
   libraryTitle();
 }
+// The plate's own picture from its 3MF, or the model's cover when there is none.
 function plateThumb(plate) {
+  if (plate.file_plate && plate.file_id)
+    return `<img class="plate-thumb" src="/api/files/${escapeHTML(plate.file_id)}/plates/${Number(plate.file_plate)}/picture" alt="" loading="lazy">`;
   const m = plate.model_id && models.find((x) => x.id === plate.model_id);
   if (!m) return '';
   if (m.cover_id) return `<img class="plate-thumb" src="/api/files/${m.cover_id}" alt="" loading="lazy">`;
@@ -97,6 +103,123 @@ function visiblePlate(plate) {
   if (!boardPrinter) return true;
   return boardPrinter === 'none' ? !plate.printer_id : plate.printer_id === boardPrinter;
 }
+
+// ---------- Checklist: every plate of every project, printed or not ----------
+let boardView = 'checklist';
+try {
+  if (localStorage.getItem('forma-projects-view') === 'board') boardView = 'board';
+} catch {}
+const plateDone = (pl) => pl.stage === 'Done';
+function plateState(pl) {
+  if (plateDone(pl)) {
+    if (!pl.printed) return ['done', 'Printed'];
+    const day = new Date(pl.printed.at).toLocaleDateString([], { month: 'short', day: 'numeric' });
+    return ['done', `Printed ${day} · ${pl.printed.printer}`];
+  }
+  if (pl.stage === 'Printing') return ['printing', pl.live_percent == null ? 'Printing' : `Printing · ${pl.live_percent}%`];
+  if (pl.stage === 'Failed') return ['failed', 'Failed · print again'];
+  return ['todo', pl.stage === 'Queued' ? 'Queued' : 'Not printed'];
+}
+function plateTile(pl) {
+  const [key, label] = plateState(pl),
+    done = key === 'done',
+    title = escapeHTML(pl.title),
+    id = escapeHTML(pl.id);
+  const extra = done ? '' : [formatMinutes(pl.print_minutes), pl.printer_name].filter(Boolean).join(' · ');
+  return (
+    `<li class="plate-tile is-${key}" data-tile="${id}"><button class="plate-check" role="checkbox" aria-checked="${done}" data-check-plate="${id}" aria-label="${title}: printed" title="${done ? 'Mark as not printed' : 'Mark as printed'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></button>` +
+    `<div class="tile-picture">${plateThumb(pl)}</div><div class="tile-main"><button class="plate-title" data-edit-plate="${id}">${title}</button><small class="tile-state">${escapeHTML(label)}</small>${extra ? `<small class="plate-meta">${escapeHTML(extra)}</small>` : ''}` +
+    (pl.file_plates > 1
+      ? `<button class="tile-split" data-split-plate="${id}">This file has ${Number(pl.file_plates)} plates. Track each one</button>`
+      : '') +
+    '</div></li>'
+  );
+}
+function projectList(project) {
+  const plates = project.plates.filter(visiblePlate),
+    done = plates.filter(plateDone).length,
+    left = plates.length - done,
+    minutes = plates.filter((pl) => !plateDone(pl)).reduce((n, pl) => n + (pl.print_minutes || 0), 0),
+    id = escapeHTML(project.id);
+  // Plates stay in the order the slicer shows them, under their model; printing one never moves it.
+  const groups = new Map();
+  for (const pl of [...plates].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+    const key = pl.model_id || '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(pl);
+  }
+  const lists = [...groups].map(([model, items]) => {
+    const files = [...new Set(items.map((pl) => pl.file_id || ''))];
+    items.sort((a, b) => files.indexOf(a.file_id || '') - files.indexOf(b.file_id || '') || (a.file_plate || 0) - (b.file_plate || 0));
+    const heading = model
+      ? `<a href="/models/${escapeHTML(model)}" data-open="${escapeHTML(model)}">${escapeHTML(items[0].model_title || 'Model')}</a>`
+      : groups.size > 1
+        ? 'Other plates'
+        : '';
+    const count = groups.size > 1 ? `<span>${items.filter(plateDone).length} of ${items.length}</span>` : '';
+    return (heading ? `<h4 class="tile-heading">${heading}${count}</h4>` : '') + `<ul class="plate-tiles">${items.map(plateTile).join('')}</ul>`;
+  });
+  let summary = 'No plates yet';
+  if (plates.length)
+    summary = left
+      ? `${done} of ${plates.length} printed` + (minutes ? ` · ${formatMinutes(minutes)} to go` : '')
+      : plates.length === 1
+        ? 'Printed'
+        : `All ${plates.length} plates printed`;
+  return (
+    `<section class="project-list${plates.length && !left ? ' is-complete' : ''}" data-project-list="${id}" data-color="${escapeHTML(project.color)}">` +
+    `<header><button class="project-name" data-edit-project="${id}" title="Edit project"><i class="project-dot"></i>${escapeHTML(project.name)}</button><span class="project-count">${escapeHTML(summary)}</span><button class="button secondary" data-add-plate="${id}" data-stage="Ready" aria-label="Add plates to ${escapeHTML(project.name)}">Add plates</button></header>` +
+    (plates.length
+      ? `<div class="project-progress" role="progressbar" aria-label="Plates printed in ${escapeHTML(project.name)}" aria-valuemin="0" aria-valuemax="${plates.length}" aria-valuenow="${done}"><span data-done="${(100 * done) / plates.length}"></span></div>`
+      : '') +
+    lists.join('') +
+    '</section>'
+  );
+}
+function finishBoard(root) {
+  // A plate without a picture in its file simply shows none.
+  root.querySelectorAll('.plate-thumb[src*="/plates/"]').forEach((img) => (img.onerror = () => img.remove()));
+  paintColors($('#board'));
+  loadThumbnails(root);
+}
+function renderChecklist(shown) {
+  const root = $('#project-lists');
+  root.innerHTML = shown.map(projectList).join('');
+  root.querySelectorAll('[data-done]').forEach((el) => (el.style.width = el.dataset.done + '%'));
+  finishBoard(root);
+}
+async function togglePlate(id) {
+  const plate = findPlate(id);
+  if (!plate) return;
+  await movePlate(id, plateDone(plate) ? 'Ready' : 'Done');
+  $$('[data-check-plate]')
+    .find((b) => b.dataset.checkPlate === id)
+    ?.focus();
+}
+async function splitPlate(id) {
+  const plate = findPlate(id);
+  if (!plate) return;
+  try {
+    const result = await api('/api/projects/' + plate.project_id + '/file-plates', {
+      method: 'POST',
+      body: JSON.stringify({ file_id: plate.source_file_id, replace: plate.id }),
+    });
+    await loadBoard();
+    notify(`${plural(result.added, 'plate')} added. Tick the ones you’ve already printed.`);
+  } catch (error) {
+    notify(error.message);
+  }
+}
+$('.view-toggle').addEventListener('click', (e) => {
+  const button = e.target.closest('[data-board-view]');
+  if (!button) return;
+  boardView = button.dataset.boardView;
+  try {
+    localStorage.setItem('forma-projects-view', boardView);
+  } catch {}
+  renderBoard();
+});
+
 function renderBoard() {
   const active = boardProjects.filter((p) => !p.archived);
   $('#projects-count').textContent = active.length || '';
@@ -116,13 +239,23 @@ function renderBoard() {
   $('#board-printer').value = boardPrinter;
   const empty = !boardProjects.length;
   $('#board-empty').hidden = !empty;
-  $('#board-columns').hidden = empty;
+  const checklist = boardView === 'checklist';
+  $$('[data-board-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.boardView === boardView)));
+  $('#board-columns').hidden = empty || checklist;
+  $('#project-lists').hidden = empty || !checklist;
   $('.board-filters').hidden = empty;
   if (empty) {
-    $('#board-columns').innerHTML = '';
+    $('#board-columns').innerHTML = $('#project-lists').innerHTML = '';
     return;
   }
   const shown = boardProjects.filter((p) => !boardProject || p.id === boardProject);
+  // Only the view on screen is drawn, so pictures are not loaded twice.
+  if (checklist) {
+    $('#board-columns').innerHTML = '';
+    renderChecklist(shown);
+    return;
+  }
+  $('#project-lists').innerHTML = '';
   $('#board-columns').innerHTML = PLATE_STAGES.map((stage) => {
     let count = 0,
       minutes = 0;
@@ -142,8 +275,7 @@ function renderBoard() {
     const total = [plural(count, 'plate'), formatMinutes(minutes)].filter(Boolean).join(' · ');
     return `<section class="board-column" data-stage="${stage}"><header class="column-heading"><h3>${stage}</h3><span class="column-total">${total}</span></header><div class="column-body" data-drop-stage="${stage}">${groups || '<p class="column-empty">No plates</p>'}</div></section>`;
   }).join('');
-  paintColors($('#board'));
-  loadThumbnails($('#board-columns'));
+  finishBoard($('#board-columns'));
 }
 $('#projects-button').onclick = () => openBoard();
 function boardRoute() {
@@ -155,8 +287,8 @@ window.addEventListener('popstate', boardRoute);
 // under the owner's hands: not mid-drag, with a dialog open or a menu in use.
 setInterval(() => {
   if (!boardOpen() || document.visibilityState === 'hidden' || draggedPlate) return;
-  if ($$('dialog').some((d) => d.open) || $('#board').contains(document.activeElement)) return;
-  loadBoard();
+  if ($$('dialog').some((d) => d.open) || document.activeElement?.closest('#board select')) return;
+  loadBoard({ quiet: true });
 }, 20000);
 // Library views, collections and saved views all leave the board.
 document.addEventListener(
@@ -184,7 +316,8 @@ let editingProjectId = null,
   editingPlateId = null,
   afterProjectSave = null,
   printTimeRequest = 0,
-  slicedPlates = [];
+  slicedPlates = [],
+  filePlates = [];
 $('#project-swatches').insertAdjacentHTML(
   'beforeend',
   PROJECT_COLORS.map(
@@ -280,19 +413,55 @@ function showSlicedPlates(selected) {
     .join('');
   if (selected) $('#plate-slice').value = String(selected);
 }
+// A 3MF with several plates: choose which to add, each as its own card.
+const addingSeparately = () => !editingPlateId && filePlates.length > 1 && $('#plate-separate').checked;
+function showFilePlates() {
+  const several = !editingPlateId && filePlates.length > 1,
+    separate = addingSeparately(),
+    fileId = $('#plate-file').value;
+  const have = new Set(
+    (boardProjects.find((p) => p.id === $('#plate-project').value)?.plates || [])
+      .filter((pl) => pl.file_id === fileId && pl.file_plate)
+      .map((pl) => pl.file_plate)
+  );
+  $('#plate-pick').hidden = !several;
+  $('#plate-pick-heading').textContent = `This file has ${filePlates.length} plates`;
+  $('#plate-pick-list').hidden = !separate;
+  $('#plate-pick-list').innerHTML = separate
+    ? filePlates
+        .map((p) => {
+          const already = have.has(p.index);
+          return `<label class="pick-plate"><input type="checkbox" value="${Number(p.index)}" ${already ? 'disabled' : 'checked'}>${p.picture ? `<img src="/api/files/${escapeHTML(fileId)}/plates/${Number(p.index)}/picture" alt="" loading="lazy">` : '<i></i>'}<span>${escapeHTML(p.title)}<small>${already ? 'Already in this project' : formatMinutes(p.minutes)}</small></span></label>`;
+        })
+        .join('')
+    : '';
+  // Title and time come from the file, plate by plate.
+  $('#plate-title-row').hidden = $('#plate-time-row').hidden = separate;
+  $('#plate-form').elements.title.required = !separate;
+  $('#plate-slice-row').hidden = separate || slicedPlates.length < 2;
+  if (!editingPlateId) $('#save-plate').textContent = separate ? 'Add plates' : 'Add plate';
+}
 // A sliced Bambu Studio or Orca 3MF already knows its print time.
 async function prefillPrintTime() {
   const fileId = $('#plate-file').value,
     request = ++printTimeRequest;
   slicedPlates = [];
+  filePlates = [];
   showSlicedPlates();
+  showFilePlates();
   $('#plate-file-hint').textContent = '';
   if (!fileId) return;
+  const name = models.flatMap((m) => m.files).find((f) => f.id === fileId)?.name || '';
   try {
-    const result = await api('/api/files/' + fileId + '/print-time');
+    const [result, inside] = await Promise.all([
+      api('/api/files/' + fileId + '/print-time'),
+      /\.3mf$/i.test(name) && !editingPlateId ? api('/api/files/' + fileId + '/plates') : { plates: [] },
+    ]);
     if (request !== printTimeRequest) return;
     slicedPlates = result.plates || [];
+    filePlates = inside.plates;
     showSlicedPlates(result.plate);
+    showFilePlates();
     if (result.minutes) {
       setTime(result.minutes);
       $('#plate-file-hint').textContent = 'Print time filled in from the sliced file.';
@@ -308,8 +477,11 @@ function openPlateDialog({ plate = null, projectId = '', stage = 'Backlog', mode
   const form = $('#plate-form');
   editingPlateId = plate ? plate.id : null;
   form.reset();
+  printTimeRequest++;
   slicedPlates = [];
+  filePlates = [];
   showSlicedPlates();
+  showFilePlates();
   $('#plate-file-hint').textContent = '';
   $('#plate-project').innerHTML = boardProjects
     .map((p) => `<option value="${escapeHTML(p.id)}">${escapeHTML(p.name)}${p.archived ? ' (archived)' : ''}</option>`)
@@ -329,21 +501,26 @@ function openPlateDialog({ plate = null, projectId = '', stage = 'Backlog', mode
   if (!plate && modelId) form.elements.title.value = models.find((m) => m.id === modelId)?.title.slice(0, 200) || '';
   setTime(plate?.print_minutes);
   form.elements.notes.value = plate?.notes || '';
-  $('#plate-heading').textContent = plate ? 'Edit plate' : 'Add a plate';
+  $('#plate-heading').textContent = plate ? 'Edit plate' : 'Add plates';
   $('#save-plate').textContent = plate ? 'Save plate' : 'Add plate';
   $('#delete-plate').hidden = !plate;
   $('#plate-message').textContent = '';
   $('#plate-dialog').showModal();
-  // A new plate for a model with one file can fill in its time straight away.
-  if (!plate && modelId && $('#plate-file').options.length === 2) {
-    $('#plate-file').selectedIndex = 1;
-    prefillPrintTime();
-  }
+  if (!plate && modelId && pickOnlyFile()) prefillPrintTime();
 }
+// With one file, or one 3MF among others, there is nothing to choose.
+function pickOnlyFile() {
+  const options = [...$('#plate-file').options].slice(1),
+    projects = options.filter((o) => /\.3mf$/i.test(o.textContent)),
+    only = options.length === 1 ? options[0] : projects.length === 1 ? projects[0] : null;
+  if (only) $('#plate-file').value = only.value;
+  return Boolean(only);
+}
+$('#plate-separate').onchange = $('#plate-project').onchange = showFilePlates;
 $('#plate-model-search').oninput = () => fillModelOptions($('#plate-model').value);
 $('#plate-model').onchange = () => {
   fillFileOptions($('#plate-model').value);
-  if ($('#plate-file').options.length === 2) $('#plate-file').selectedIndex = 1;
+  pickOnlyFile();
   prefillPrintTime();
 };
 $('#plate-file').onchange = prefillPrintTime;
@@ -370,10 +547,32 @@ $('#plate-form').onsubmit = async (e) => {
     stage: $('#plate-stage').value,
     notes: form.elements.notes.value,
   };
-  const projectId = $('#plate-project').value;
+  const projectId = $('#plate-project').value,
+    separate = addingSeparately(),
+    picked = $$('#plate-pick-list input:checked').map((input) => Number(input.value));
   if (editingPlateId) payload.project_id = projectId;
+  if (separate && !picked.length) {
+    $('#plate-message').textContent = 'Choose at least one plate.';
+    return;
+  }
   button.disabled = true;
   try {
+    if (separate) {
+      const { added } = await api('/api/projects/' + projectId + '/file-plates', {
+        method: 'POST',
+        body: JSON.stringify({
+          file_id: payload.file_id,
+          plates: picked,
+          printer_id: payload.printer_id,
+          stage: payload.stage,
+          notes: payload.notes,
+        }),
+      });
+      $('#plate-dialog').close();
+      await loadBoard();
+      notify(`${plural(added, 'plate')} added to ${boardProjects.find((p) => p.id === projectId)?.name || 'project'}.`);
+      return;
+    }
     await api(editingPlateId ? '/api/plates/' + editingPlateId : '/api/projects/' + projectId + '/plates', {
       method: editingPlateId ? 'PATCH' : 'POST',
       body: JSON.stringify(payload),
@@ -400,15 +599,21 @@ $('#delete-plate').onclick = async () => {
 };
 const findPlate = (id) => boardProjects.flatMap((p) => p.plates).find((pl) => pl.id === id);
 $('#board-new-project').onclick = $('#board-empty-new').onclick = () => openProjectDialog();
-$('#board-new-plate').onclick = () => openPlateDialog();
-$('#board-columns').addEventListener('click', (e) => {
+$('#board-new-plate').onclick = () => openPlateDialog({ stage: 'Ready' });
+function boardClick(e) {
+  const check = e.target.closest('[data-check-plate]'),
+    split = e.target.closest('[data-split-plate]');
+  if (check) return togglePlate(check.dataset.checkPlate);
+  if (split) return splitPlate(split.dataset.splitPlate);
   const editPlate = e.target.closest('[data-edit-plate]'),
     editProject = e.target.closest('[data-edit-project]'),
     add = e.target.closest('[data-add-plate]');
   if (editPlate) openPlateDialog({ plate: findPlate(editPlate.dataset.editPlate) });
   if (editProject) openProjectDialog(editProject.dataset.editProject);
   if (add) openPlateDialog({ projectId: add.dataset.addPlate, stage: add.dataset.stage });
-});
+}
+$('#board-columns').addEventListener('click', boardClick);
+$('#project-lists').addEventListener('click', boardClick);
 // From a model page: a new plate already linked to the model.
 function addToProjectButton(m) {
   const actions = $('#detail-content .detail-actions');

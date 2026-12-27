@@ -90,20 +90,55 @@ def is_calibration(obs):
     return obs['name'].lower().startswith('auto_cali') or (not obs['name'] and obs['file'].startswith('/usr/'))
 
 
-def find_plate(c, printer_id, job_name, taken, started=None):
+def number_in_name(value):
+    """The plate number at the end of a name such as "Gear set_plate_2", or None."""
+    found = PLATE_SUFFIX.search(FILE_TYPES.sub('', FILE_TYPES.sub('', str(value or '').lower().strip())))
+    return int(re.search(r'\d+', found[0])[0]) if found else None
+
+
+def find_plate(c, printer_id, job_name, taken, started=None, number=None, model_id=None):
     """The one plate a print clearly belongs to, or None. A wrong guess is worse than none."""
+    number = number or number_in_name(job_name)
     rows = [
         dict(r)
         for r in c.execute(
             'SELECT pl.*,f.name AS file_name,m.title AS model_title FROM plates pl '
             'JOIN projects pr ON pl.project_id=pr.id LEFT JOIN files f ON pl.file_id=f.id '
-            "LEFT JOIN models m ON pl.model_id=m.id WHERE pr.archived=0 AND pl.stage IN ('Backlog','Ready','Queued','Printing') "
+            "LEFT JOIN models m ON pl.model_id=m.id WHERE pr.archived=0 AND pl.stage!='Done' "
             'AND (pl.printer_id IS NULL OR pl.printer_id=?) ORDER BY pl.position,pl.created_at',
             (printer_id,),
         )
-        if r['id'] not in taken
+        # A card for plate 2 of a file is only ever plate 2.
+        if r['id'] not in taken and (not r['file_plate'] or not number or r['file_plate'] == number)
     ]
-    order = ('Printing', 'Queued', 'Ready', 'Backlog')
+
+    def best_of(matches):
+        def rank(r):
+            return (r['printer_id'] != printer_id, order.index(r['stage']))
+
+        best = min(rank(r) for r in matches)
+        matches = [r for r in matches if rank(r) == best]
+        # Several copies of one plate are interchangeable; different plates are not.
+        return matches[0] if len({(r['project_id'], r['title']) for r in matches}) == 1 else None
+
+    order = ('Printing', 'Queued', 'Ready', 'Backlog', 'Failed')  # A failed plate printed again counts.
+    exact = [r for r in rows if number and r['file_plate'] == number]
+    job, base = plain_name(job_name), plain_name(job_name, plate=False)
+    if exact and job:
+        # The number already agrees, so any sign of the right file, model or plate name will do.
+        def related(r):
+            own = plain_name(re.sub(r'^plate \d+( – )?', '', r['title'], flags=re.I))
+            names = [n for n in (plain_name(r['file_name'], False), plain_name(r['model_title'], False)) if n]
+            return (
+                (model_id and r['model_id'] == model_id)
+                or base in names
+                or (own and own == job)
+                or any(job.startswith(n + ' ') for n in names)
+            )
+
+        matches = [r for r in exact if related(r)]
+        if matches:
+            return best_of(matches)
     for field, plate_number in (
         ('title', True),
         ('file_name', True),
@@ -114,19 +149,16 @@ def find_plate(c, printer_id, job_name, taken, started=None):
         wanted = plain_name(job_name, plate_number)
         if not wanted:
             continue
-        matches = [r for r in rows if r[field] and plain_name(r[field], plate_number) == wanted]
-        if not matches:
-            continue
-
-        def rank(r):
-            return (r['printer_id'] != printer_id, order.index(r['stage']))
-
-        best = min(rank(r) for r in matches)
-        matches = [r for r in matches if rank(r) == best]
-        # Several copies of one plate are interchangeable; different plates are not.
-        if len({(r['project_id'], r['title']) for r in matches}) == 1:
-            return matches[0]
-        return None
+        matches = [
+            r
+            for r in rows
+            if r[field]
+            and plain_name(r[field], plate_number) == wanted
+            # Without a number, a file or model name fits every one of its plates alike.
+            and (not r['file_plate'] or field == 'title')
+        ]
+        if matches:
+            return best_of(matches)
     if started is not None:
         # No name matched, but the owner just put exactly one plate on this printer.
         moved = [
@@ -142,7 +174,14 @@ def find_plate(c, printer_id, job_name, taken, started=None):
 
 
 def find_model(c, job_name):
-    """The one model whose title or file has this name, or None."""
+    """The one model whose title or file has this name, or that the owner linked it to before."""
+    known = plain_name(job_name, False)
+    if known:
+        for name, model_id in c.execute(
+            'SELECT name,model_id FROM print_jobs WHERE model_id IS NOT NULL ORDER BY started_at DESC LIMIT 1000'
+        ):
+            if plain_name(name, False) == known:
+                return model_id
     for plate_number in (True, False):
         wanted = plain_name(job_name, plate_number)
         if not wanted:
@@ -194,6 +233,7 @@ class PrintRecorder:
         self.db, self.monitor, self.alerts, self.cameras = db, monitor, alerts, cameras
         self.folder = folder
         self.clock = clock
+        self.matched = set()  # job ids already looked up on the board
         self.failing = {}  # job id -> when the failure was first seen
         self.watch = {}  # printer id -> what has been seen and alerted
         self.written = {}  # job id -> (when, values) last saved, so quiet printers cause no writes
@@ -273,6 +313,8 @@ class PrintRecorder:
         name = obs['name'] or obs['file']
         if name and plain_name(name) != plain_name(job['name']):
             return True
+        if obs['plate'] and job['plate_number'] and obs['plate'] != job['plate_number']:
+            return True  # The next plate of the same project.
         # The same file again, after a gap in which the first run must have ended.
         gap = now - epoch(job['last_seen_at']) > GAP
         return bool(gap and obs['percent'] is not None and (job['percent'] or 0) > obs['percent'] + 10)
@@ -308,6 +350,7 @@ class PrintRecorder:
             'printer_name': printer['name'],
             'name': obs['name'] or plain_name(obs['file']) or 'Untitled print',
             'task': obs['task'],
+            'plate_number': obs['plate'],
             'state': 'paused' if obs['state'] == 'PAUSE' else 'printing',
             'started_at': iso(started),
             'ended_at': None,
@@ -329,11 +372,18 @@ class PrintRecorder:
             'INSERT INTO print_jobs(' + ','.join(job) + ') VALUES (' + ','.join('?' * len(job)) + ')',
             tuple(job.values()),
         )
-        self.match(c, job, now)
+        self.match_once(c, job, obs, now)
         return job
+
+    def match_once(self, c, job, obs, now):
+        """Look for the plate when printing really begins; until then the name may be the last print's."""
+        if obs['state'] != 'PREPARE' and job['id'] not in self.matched:
+            self.matched.add(job['id'])
+            self.match(c, job, now)
 
     def match(self, c, job, now, ending=False):
         """Link the print to its plate and model, and move the plate to Printing."""
+        job['model_id'] = job['model_id'] or find_model(c, job['name'])
         if not job['plate_id'] and self.alerts.settings()['auto_board']:
             taken = {
                 r[0]
@@ -341,17 +391,19 @@ class PrintRecorder:
                     "SELECT plate_id FROM print_jobs WHERE plate_id IS NOT NULL AND state IN ('printing','paused')"
                 )
             }
-            plate = find_plate(c, job['printer_id'], job['name'], taken, epoch(job['started_at']))
-            # A finished print only claims a plate the owner had already put on the printer.
-            if plate and (not ending or plate['stage'] == 'Printing'):
+            plate = find_plate(
+                c, job['printer_id'], job['name'], taken, epoch(job['started_at']), job['plate_number'], job['model_id']
+            )
+            # A finished print only claims a plate the owner had already put on the printer,
+            # or whose number in the file is the one that was printed.
+            sure = plate and plate['file_plate'] and plate['file_plate'] == job['plate_number']
+            if plate and (not ending or sure or plate['stage'] == 'Printing'):
                 job['plate_id'] = plate['id']
                 job['model_id'] = job['model_id'] or plate['model_id']
                 if plate['stage'] != 'Printing':
                     move_plate(c, plate, 'Printing', iso(now))
                 if not plate['printer_id']:
                     c.execute('UPDATE plates SET printer_id=? WHERE id=?', (job['printer_id'], plate['id']))
-        if not job['model_id']:
-            job['model_id'] = find_model(c, job['name'])
         c.execute(
             'UPDATE print_jobs SET plate_id=?,model_id=? WHERE id=?', (job['plate_id'], job['model_id'], job['id'])
         )
@@ -359,9 +411,17 @@ class PrintRecorder:
     def progress(self, c, job, obs, now):
         settling = now - epoch(job['started_at']) < SETTLE
         name = obs['name'] or job['name']
-        renamed = settling and name != job['name']
+        number = obs['plate'] or job['plate_number']
+        # Early on, late details replace what was left over from the last print.
+        renamed = settling and (name != job['name'] or number != job['plate_number'])
         if renamed:
-            job['name'] = name
+            if job['plate_id'] and (name != job['name'] or (job['plate_number'] and number != job['plate_number'])):
+                # The plate was picked from leftovers: put it back and look again.
+                wrong = c.execute('SELECT * FROM plates WHERE id=?', (job['plate_id'],)).fetchone()
+                if wrong and wrong['stage'] == 'Printing':
+                    move_plate(c, wrong, 'Ready', iso(now))
+                job['plate_id'] = job['model_id'] = None
+            job['name'], job['plate_number'] = name, number
             job['task'] = obs['task'] or job['task']
         elif obs['task'] and not job['task']:
             job['task'] = obs['task']
@@ -377,14 +437,15 @@ class PrintRecorder:
             filaments=json.dumps(filaments[:32]),
             last_seen_at=iso(now),
         )
-        values = (job['name'], job['task'], job['state'], job['percent'], job['filaments'])
+        values = (job['name'], job['plate_number'], job['task'], job['state'], job['percent'], job['filaments'])
         when, saved = self.written.get(job['id'], (0, None))
         if values != saved or now - when >= 60:
             self.written[job['id']] = (now, values)
             c.execute(
-                'UPDATE print_jobs SET name=?,task=?,state=?,percent=?,remaining=?,layer=?,layers=?,filaments=?,last_seen_at=? WHERE id=?',
+                'UPDATE print_jobs SET name=?,plate_number=?,task=?,state=?,percent=?,remaining=?,layer=?,layers=?,filaments=?,last_seen_at=? WHERE id=?',
                 (
                     job['name'],
+                    job['plate_number'],
                     job['task'],
                     job['state'],
                     job['percent'],
@@ -397,7 +458,8 @@ class PrintRecorder:
                 ),
             )
         if renamed and not job['plate_id']:
-            self.match(c, job, now)
+            self.matched.discard(job['id'])
+        self.match_once(c, job, obs, now)
 
     def ending(self, c, job, obs, now, events):
         """The printer is no longer printing: decide how the open print ended."""
@@ -405,6 +467,8 @@ class PrintRecorder:
         other = bool(name and plain_name(name) != plain_name(job['name'])) or bool(
             obs['task'] and job['task'] and obs['task'] != job['task']
         )
+        if obs['plate'] and job['plate_number'] and obs['plate'] != job['plate_number']:
+            other = True
         if other and now - epoch(job['last_seen_at']) > GAP:
             result = 'unknown'  # Something else ran, and ended, while Forma was not looking.
         else:
@@ -421,6 +485,7 @@ class PrintRecorder:
     def finish(self, c, job, result, now, events, obs=None):
         self.failing.pop(job['id'], None)
         self.written.pop(job['id'], None)
+        self.matched.discard(job['id'])
         seen = epoch(job['last_seen_at'])
         ended = now
         if now - seen > GAP:
@@ -635,6 +700,19 @@ def register_print_history(app, db, data):
         summary['success_rate'] = round(100 * summary['success'] / judged) if judged else None
         return jsonify(jobs=jobs, more=len(rows) > limit, summary=summary)
 
+    def tick_plate(c, job):
+        """The owner just said which model a print was; if its plate is waiting on the board, it is done."""
+        if not (job['model_id'] and job['plate_number'] and app.extensions['alerts'].settings()['auto_board']):
+            return
+        rows = c.execute(
+            'SELECT pl.* FROM plates pl JOIN projects pr ON pl.project_id=pr.id '
+            "WHERE pr.archived=0 AND pl.model_id=? AND pl.file_plate=? AND pl.stage!='Done'",
+            (job['model_id'], job['plate_number']),
+        ).fetchall()
+        if len(rows) == 1:
+            c.execute('UPDATE print_jobs SET plate_id=? WHERE id=?', (rows[0]['id'], job['id']))
+            move_plate(c, rows[0], 'Done', iso(time.time()))
+
     @app.patch('/api/print-jobs/<id>')
     def edit_print_job(id):
         p = request.get_json()
@@ -658,6 +736,8 @@ def register_print_history(app, db, data):
                 'UPDATE print_jobs SET state=?,model_id=?,notes=? WHERE id=?',
                 (job['state'], job['model_id'], job['notes'], id),
             )
+            if 'model_id' in p and job['state'] == 'success' and not job['plate_id']:
+                tick_plate(c, job)
             sync_model_log(c, job, iso(time.time()))
         return jsonify(ok=True)
 

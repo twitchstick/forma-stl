@@ -128,7 +128,7 @@ function jobPicture(job) {
 }
 function jobRow(job) {
   const running = isRunning(job),
-    where = [job.project_name, job.plate_title !== job.name && job.plate_title].filter(Boolean).join(' · ');
+    where = [job.project_name, job.plate_title ? job.plate_title !== job.name && job.plate_title : job.plate_number && 'Plate ' + job.plate_number].filter(Boolean).join(' · ');
   let detail = `${jobTime(job)} · started ${clockTime(job.started_at)}`;
   if (running)
     detail = [job.percent != null && job.percent + '%', job.remaining && liveDuration(job.remaining) + ' left']
@@ -221,7 +221,7 @@ function openJob(job) {
     ['Ended', job.ended_at ? escapeHTML((job.approx ? 'about ' : '') + when(job.ended_at)) : 'Still printing'],
     ['Time', escapeHTML(jobTime(job))],
     ['Filament', filamentList(job) || 'Not reported'],
-    ['Plate', escapeHTML([job.project_name, job.plate_title].filter(Boolean).join(' · '))],
+    ['Plate', escapeHTML([job.project_name, job.plate_title || (job.plate_number && 'Plate ' + job.plate_number)].filter(Boolean).join(' · '))],
     ['Error', escapeHTML(job.error)],
   ];
   $('#job-facts').innerHTML = facts

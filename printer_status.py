@@ -16,6 +16,7 @@ import copy
 import json
 import logging
 import os
+import re
 import socket
 import ssl
 import threading
@@ -354,6 +355,13 @@ def active_trays(p, device):
         else:
             active.add((unit, slot))
     return active
+
+
+def printing_plate(p):
+    """The number of the plate being printed, from its G-code file name or the printer's own count."""
+    found = re.search(r'plate_(\d{1,3})\.gcode', p['gcode_file']) if isinstance(p.get('gcode_file'), str) else None
+    number = int(found[1]) if found else integer(p.get('plate_idx'))
+    return number if number and 1 <= number <= 999 else None
 
 
 def feeding_trays(p, device):
@@ -748,6 +756,7 @@ class BambuConnection:
                     (str(p[k]) for k in ('task_id', 'subtask_id') if str(p.get(k) or '0') not in ('0', '-1')), ''
                 )[:100],
                 'started': integer(p.get('gcode_start_time')),
+                'plate': printing_plate(p),
                 'feeding': feeding_trays(p, device),
                 'print_error': self.last_print_error,
                 'end': self.last_end,

@@ -248,7 +248,12 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
         if request.path.startswith('/api'):
             # Pictures and meshes can be reused until they change. The server is still
             # asked each time, so signing out or removing a file takes effect at once.
-            reusable = request.endpoint in ('thumbnail', 'get_file', 'file_mesh') and response.status_code in (200, 304)
+            reusable = request.endpoint in (
+                'thumbnail',
+                'get_file',
+                'file_mesh',
+                'file_plate_picture',
+            ) and response.status_code in (200, 304)
             response.headers['Cache-Control'] = 'private, no-cache' if reusable else 'no-store'
         origin = request.headers.get('Origin', '')
         if request.path.startswith('/api/companion/') and origin.startswith(

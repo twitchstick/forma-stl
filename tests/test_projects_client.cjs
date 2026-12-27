@@ -85,6 +85,10 @@ const plate = (id, project_id, title, stage, position, extra = {}) => ({
   notes: '',
   model_title: null,
   file_name: null,
+  file_plate: null,
+  live_percent: null,
+  printed: null,
+  created_at: '2026-12-0' + (1 + (position % 9)),
   ...extra,
 });
 let projects = [
@@ -167,6 +171,16 @@ w.fetch = async (url, opt = {}) => {
     }
     return response({ ok: true });
   }
+  match = url.match(/^\/api\/projects\/(p\d)\/file-plates$/);
+  if (match) return response({ added: (body.plates || [1, 2, 3]).length, skipped: 0 }, 201);
+  if (url === '/api/files/f1/plates')
+    return response({
+      plates: [
+        { index: 1, title: 'Plate 1 – <b>tray</b>', minutes: 136, picture: true },
+        { index: 2, title: 'Plate 2', minutes: 10, picture: false },
+        { index: 3, title: 'Plate 3', minutes: null, picture: false },
+      ],
+    });
   if (url === '/api/files/f1/print-time')
     return response({
       minutes: 136,
@@ -209,6 +223,13 @@ const titles = (stage) => [...column(stage).querySelectorAll('.plate-title')].ma
   $('#projects-button').click();
   await settle();
   assert.equal($('#board').hidden, false);
+  // The checklist comes first; the columns are one click away and remembered.
+  assert.equal($('#project-lists').hidden, false);
+  assert.equal($('#board-columns').hidden, true);
+  $('[data-board-view="board"]').click();
+  assert.equal($('#board-columns').hidden, false);
+  assert.equal($('#project-lists').innerHTML, '');
+  assert.equal(w.localStorage.getItem('forma-projects-view'), 'board');
   assert.ok(w.document.body.classList.contains('viewing-board'));
   assert.deepEqual(
     $$('.board-column h3').map((h) => h.textContent),
@@ -331,7 +352,12 @@ const titles = (stage) => [...column(stage).querySelectorAll('.plate-title')].ma
   assert.equal($('#plate-hours').value, '2');
   assert.equal($('#plate-minutes').value, '16');
   assert.match($('#plate-file-hint').textContent, /sliced file/);
-  // A multi-plate 3MF lets you pick which sliced plate this card is.
+  // A multi-plate 3MF offers every plate; one card for just one of them is still possible.
+  assert.equal($('#plate-pick').hidden, false);
+  assert.equal($('#plate-title-row').hidden, true);
+  $('#plate-separate').click();
+  assert.equal($('#plate-pick-list').hidden, true);
+  assert.equal($('#plate-title-row').hidden, false);
   assert.equal($('#plate-slice-row').hidden, false);
   change($('#plate-slice'), '2');
   assert.equal($('#plate-hours').value, '');
@@ -461,6 +487,114 @@ const titles = (stage) => [...column(stage).querySelectorAll('.plate-title')].ma
   assert.deepEqual(visible(), ['c', 'd', 'e', 'new0']);
   change($('#board-printer'), '');
   assert.deepEqual(visible(), ['a', 'b', 'c', 'd', 'e', 'new0', 'new2']);
+
+  // ---------- Checklist ----------
+  projects = [
+    {
+      id: 'p1',
+      name: 'Lamp <i>set</i>',
+      color: RED,
+      position: 0,
+      archived: false,
+      plates: [
+        // Out of order on purpose: columns order plates by stage, the checklist by plate number.
+        plate('k3', 'p1', 'Plate 3', 'Ready', 0, { model_id: 'm1', model_title: 'Desk tray', file_id: 'f1', file_plate: 3, print_minutes: 90 }),
+        plate('k1', 'p1', 'Plate 1 – base', 'Done', 0, {
+          model_id: 'm1',
+          model_title: 'Desk tray',
+          file_id: 'f1',
+          file_plate: 1,
+          print_minutes: 60,
+          printed: { at: '2026-12-26T12:00:00+00:00', printer: 'H2D <x>' },
+        }),
+        plate('k2', 'p1', 'Plate 2', 'Printing', 0, { model_id: 'm1', model_title: 'Desk tray', file_id: 'f1', file_plate: 2, print_minutes: 30, live_percent: 42 }),
+        plate('k4', 'p1', 'Plate 4', 'Failed', 0, { model_id: 'm1', model_title: 'Desk tray', file_id: 'f1', file_plate: 4 }),
+      ],
+    },
+    {
+      id: 'p2',
+      name: 'Garden',
+      color: BLUE,
+      position: 1,
+      archived: false,
+      plates: [plate('w', 'p2', 'Whole file', 'Done', 0, { model_id: 'm1', model_title: 'Desk tray', file_plates: 3, source_file_id: 'f1' })],
+    },
+    { id: 'p3', name: 'Empty', color: BLUE, position: 2, archived: false, plates: [] },
+  ];
+  $('#projects-button').click();
+  await settle();
+  $('[data-board-view="checklist"]').click();
+  const list = (id) => $(`[data-project-list="${id}"]`),
+    tile = (id) => $(`[data-tile="${id}"]`);
+  assert.equal($('#board-columns').innerHTML, '');
+  assert.equal(list('p1').querySelector('.project-count').textContent, '1 of 4 printed · 2h to go');
+  assert.equal(list('p1').querySelector('[data-done]').style.width, '25%');
+  assert.deepEqual(
+    [...list('p1').querySelectorAll('.plate-title')].map((b) => b.textContent),
+    ['Plate 1 – base', 'Plate 2', 'Plate 3', 'Plate 4']
+  );
+  assert.match(tile('k1').querySelector('.tile-state').textContent, /^Printed Dec 26 · H2D <x>$/);
+  assert.equal(tile('k2').querySelector('.tile-state').textContent, 'Printing · 42%');
+  assert.equal(tile('k3').querySelector('.tile-state').textContent, 'Not printed');
+  assert.equal(tile('k4').querySelector('.tile-state').textContent, 'Failed · print again');
+  assert.equal(tile('k3').querySelector('img').getAttribute('src'), '/api/files/f1/plates/3/picture');
+  assert.equal($('#project-lists i:not(.project-dot)'), null);
+  assert.equal(list('p2').querySelector('.project-count').textContent, 'Printed');
+  assert.ok(list('p2').classList.contains('is-complete'));
+  assert.equal(list('p3').querySelector('.project-count').textContent, 'No plates yet');
+  assert.equal($('#board-chips [data-board-project="p1"]').style.getPropertyValue('--project-color'), RED);
+  // Ticking and unticking.
+  const box = (id) => $(`[data-check-plate="${id}"]`);
+  assert.equal(box('k3').getAttribute('aria-checked'), 'false');
+  box('k3').click();
+  await settle();
+  assert.deepEqual(last('PATCH', /plates\/k3$/).body, { stage: 'Done' });
+  assert.equal(box('k3').getAttribute('aria-checked'), 'true');
+  assert.equal(list('p1').querySelector('.project-count').textContent, '2 of 4 printed · 30m to go');
+  box('k1').click();
+  await settle();
+  assert.deepEqual(last('PATCH', /plates\/k1$/).body, { stage: 'Ready' });
+  // A card for a whole file can be split into its plates.
+  assert.match(tile('w').textContent, /This file has 3 plates/);
+  $('[data-split-plate="w"]').click();
+  await settle();
+  assert.deepEqual(last('POST', /p2\/file-plates$/).body, { file_id: 'f1', replace: 'w' });
+  // Adding a multi-plate file: each plate is offered, those already here are not added twice.
+  list('p1').querySelector('[data-add-plate]').click();
+  change($('#plate-model'), 'm1');
+  await settle();
+  assert.equal($('#plate-file').value, 'f1'); // The only 3MF among the model's files.
+  assert.equal($('#plate-pick-heading').textContent, 'This file has 3 plates');
+  const picks = () => $$('#plate-pick-list input').map((i) => [i.value, i.checked, i.disabled]);
+  assert.deepEqual(picks(), [
+    ['1', false, true],
+    ['2', false, true],
+    ['3', false, true],
+  ]);
+  submit($('#plate-form'));
+  await settle();
+  assert.match($('#plate-message').textContent, /at least one plate/);
+  change($('#plate-project'), 'p3');
+  assert.deepEqual(picks().map((x) => x[1]), [true, true, true]);
+  assert.equal($('#plate-pick-list b'), null);
+  $('#plate-pick-list input[value="2"]').checked = false;
+  change($('#plate-printer'), 'pr1');
+  submit($('#plate-form'));
+  await settle();
+  assert.deepEqual(last('POST', /p3\/file-plates$/).body, {
+    file_id: 'f1',
+    plates: [1, 3],
+    printer_id: 'pr1',
+    stage: 'Ready',
+    notes: '',
+  });
+  assert.equal($('#plate-dialog').open, false);
+  // Editing one plate never offers the picker.
+  $('[data-edit-plate="k2"]').click();
+  await settle();
+  assert.equal($('#plate-pick').hidden, true);
+  assert.equal($('#plate-title-row').hidden, false);
+  $('#plate-dialog').close();
 
   assert.deepEqual(errors, []);
   console.log(

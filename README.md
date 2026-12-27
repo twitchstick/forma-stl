@@ -21,7 +21,8 @@ A personal, self-hosted STL library for Unraid with dark, light and system appea
 - SQLite persistence, duplicate-source detection, duplicate-attachment detection, JSON catalog export, and downloadable database/upload backups.
 - MakerWorld browser companion: choose collections or liked models, stage metadata and optional default-profile 3MF files, then approve selected items inside Forma. Multiple collection memberships are preserved.
 - **Printers**: read-only live status for Bambu Lab printers on your network: a dashboard of every printer and a live page per printer (`/printers/<id>`) with the camera, job progress, temperatures, fans, AMS filament and HMS alerts. Forma never sends commands to a printer.
-- **Print history and alerts**: every print on a connected printer is recorded with its result, time, filament and a last camera picture, moves its plate on the project board, and can alert your phone (ntfy) or Discord.
+- **Projects**: add a 3MF and Forma lists every plate in it with its picture and print time. Tick plates off as you print them, or let a connected printer do it, and see at a glance what is left.
+- **Print history and alerts**: every print on a connected printer is recorded with its result, time, filament and a last camera picture, ticks off its plate in your projects, and can alert your phone (ntfy) or Discord.
 - Account settings with password changes, profile pictures, display names and browser session management. Core catalog features need no cloud account or API key.
 
 **Website imports are best effort.** Some model sites block automated requests or require sign-in. In that case, save the source URL and enter the title and photo manually. Link imports do not download STL files, bypass access controls, or synchronize accounts. Upload files you have downloaded yourself. STL files generally do not contain product photos; Forma keeps images from source pages, uploads, or neighboring files in your model folder.
@@ -215,6 +216,16 @@ The native apps fetch from a random, file-scoped capability link that expires af
 
 Protocol references: [Bambu Studio macOS handler](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/GUI_App.cpp), [Bambu project downloader](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/Plater.cpp), [Snapmaker Orca downloader](https://github.com/Snapmaker/OrcaSlicer/blob/main/src/slic3r/GUI/Downloader.cpp). Preset limits were checked against the installed vendor profiles and [Snapmaker's U1 specifications](https://wiki.snapmaker.com/en/FAQ/u1).
 
+## Projects and plates
+
+Open **Projects** in the sidebar, or press **Add to project** on a model page. If the file is a Bambu Studio or Orca 3MF with several plates, Forma lists them all; leave out the ones you do not need. Each plate then has its own tick box.
+
+- **Checklist** shows each project with a count such as *3 of 5 printed*, the print time left, and every plate in the order the slicer has them. Tick a plate when it is printed; untick it to print it again.
+- **Board** shows the same plates in columns from Backlog to Done, to plan what prints next.
+- **Cards for a whole file.** If a card stands for a file with several plates, use **Track each one** to replace it with one card per plate. Only plates that Forma saw being printed are ticked, so tick the older ones yourself.
+- Plate names come from the slicer. Print times are only there if the file was saved after slicing. If you add plates to the 3MF later, add the file to the project again: only the new ones are added.
+- STL and OBJ files have no plates; add one card for each.
+
 ## Live printer status (read-only)
 
 Open **Printers** in the sidebar for a card per printer: camera snapshot, state, job, progress, time left and finish time (in your browser's time zone), layer, nozzle, bed and chamber temperatures, AMS colours with what's left, and alerts. Click a card for the printer's own page at `/printers/<id>`, so Back and bookmarks work: a large live camera and every value the printer reports, including both nozzles on an H2D, fan speeds, speed level, lights, Wi-Fi signal, nozzle size and type, every AMS unit's humidity and temperature with each slot's material, colour and remaining amount, the external spool, print errors and HMS codes with links to Bambu Lab's wiki, and the connection state and last update. Switch printers from the row at the top without leaving the page. Pages refresh every few seconds while they are open and pause in background tabs.
@@ -245,7 +256,9 @@ Only Bambu Lab printers are supported in this phase. The connection type field l
 - **Pictures** are saved in `/data/print-photos` for the latest 1,000 prints and are included in the full backup.
 - **Not recorded:** prints that both started and ended while Forma was off, and the printer's own calibration runs.
 
-**Project board.** When a print starts, the plate whose title, file or model has the same name moves to **Printing**; it then goes to **Done**, **Failed**, or back to **Ready** if you cancelled. A plate you put in **Printing** on that printer within the hour also counts. If more than one plate could match, Forma leaves the board alone, and a plate you move by hand stays where you put it. Turn this off under **Settings → Alerts**.
+**Projects.** When a print starts, its plate is marked **Printing**; it then becomes **Printed**, **Failed**, or goes back to waiting if you cancelled. Forma finds the plate by the plate number the printer reports together with the name of the file, model or plate. A plate you put in **Printing** on that printer within the hour also counts. If more than one plate could match, Forma changes nothing, and a plate you move by hand stays where you put it. Turn this off under **Settings → Alerts**.
+
+Prints started from MakerWorld are often named after the print profile instead of the model. Link one of them to its model in **Print history**: that ticks off its plate, and Forma recognizes the name from then on.
 
 **Alerts.** Under **Settings → Alerts**, add one or both destinations and use **Save and send a test**:
 
