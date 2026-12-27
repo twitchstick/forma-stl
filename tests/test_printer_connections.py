@@ -18,6 +18,8 @@ class PrinterConnectionTests(unittest.TestCase):
         self.app = create_app(self.root / 'data', self.root / 'library')
         self.c = self.app.test_client()
         self.h = {'X-Forma-Request': '1'}
+        # Tests never contact a real network address; see test_printer_status for the real client.
+        self.app.extensions['printer_test_connection'] = lambda *args: {'result': 'unreachable', 'message': 'stub'}
 
     def tearDown(self):
         self.app.extensions['source_imports'].executor.shutdown(wait=True)
@@ -39,18 +41,18 @@ class PrinterConnectionTests(unittest.TestCase):
 
     def test_connection_fields_saved_and_code_never_returned(self):
         id = self.add(
-            conn_kind='bambu', host=' 192.168.1.57 ', serial='01p00a123456789', access_code=SECRET, conn_enabled=True
+            conn_kind='bambu', host=' 192.0.2.57 ', serial='01p00a123456789', access_code=SECRET, conn_enabled=True
         )
         row = self.stored(id)
         self.assertEqual(row['access_code'], SECRET)
-        self.assertEqual((row['host'], row['serial'], row['conn_enabled']), ('192.168.1.57', '01P00A123456789', 1))
+        self.assertEqual((row['host'], row['serial'], row['conn_enabled']), ('192.0.2.57', '01P00A123456789', 1))
         listed = self.listed(id)
         self.assertNotIn('access_code', listed)
         self.assertIs(listed['has_access_code'], True)
         self.assertIs(listed['conn_enabled'], True)
         self.assertEqual(listed['conn_kind'], 'bambu')
         # Nowhere in any printer, status or export response.
-        for path in ('/api/printers', '/api/export'):
+        for path in ('/api/printers', '/api/printers/status', '/api/printers/' + id + '/status', '/api/export'):
             r = self.c.get(path)
             self.assertEqual(r.status_code, 200, path)
             self.assertNotIn(SECRET, r.get_data(as_text=True), path)
@@ -67,10 +69,10 @@ class PrinterConnectionTests(unittest.TestCase):
         r = self.c.patch('/api/printers/' + id, json={'name': 'Renamed'}, headers=self.h)
         self.assertEqual(r.status_code, 200, r.json)
         self.assertEqual(self.stored(id)['access_code'], SECRET)
-        r = self.c.patch('/api/printers/' + id, json={'access_code': '', 'host': '10.0.0.9'}, headers=self.h)
+        r = self.c.patch('/api/printers/' + id, json={'access_code': '', 'host': '198.51.100.9'}, headers=self.h)
         self.assertEqual(r.status_code, 200, r.json)
         self.assertEqual(self.stored(id)['access_code'], SECRET)
-        self.assertEqual(self.stored(id)['host'], '10.0.0.9')
+        self.assertEqual(self.stored(id)['host'], '198.51.100.9')
         r = self.c.patch('/api/printers/' + id, json={'access_code': 'NewCode9'}, headers=self.h)
         self.assertEqual(self.stored(id)['access_code'], 'NewCode9')
         self.assertNotIn('NewCode9', r.get_data(as_text=True))
@@ -98,10 +100,10 @@ class PrinterConnectionTests(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertIn('IP address', r.json['error'])
         for field, value in (
-            ('host', 'http://192.168.1.5'),
-            ('host', '192.168.1.5:8883'),
-            ('host', '192.168.1.256'),
-            ('host', '192.168.1.5/path'),
+            ('host', 'http://192.0.2.5'),
+            ('host', '192.0.2.5:8883'),
+            ('host', '192.0.2.256'),
+            ('host', '192.0.2.5/path'),
             ('host', 'bad_host!'),
             ('serial', 'ABC-123'),
             ('serial', 'A1'),
@@ -122,17 +124,64 @@ class PrinterConnectionTests(unittest.TestCase):
         root.addHandler(handler)
         self.app.logger.addHandler(handler)
         try:
-            id = self.add(conn_kind='bambu', host='192.168.1.57', serial='ABC123456', access_code=SECRET)
+            id = self.add(conn_kind='bambu', host='192.0.2.57', serial='ABC123456', access_code=SECRET)
             self.c.patch('/api/printers/' + id, json={'serial': 'bad serial!'}, headers=self.h)
             self.c.patch('/api/printers/' + id, json={'access_code': 'x y'}, headers=self.h)
+            self.c.get('/api/printers/' + id + '/status')
+            self.c.get('/api/printers/' + id + '/camera.jpg')
+            self.c.post('/api/printers/test', json={'id': id}, headers=self.h)
         finally:
             root.removeHandler(handler)
             self.app.logger.removeHandler(handler)
         self.assertFalse([m for m in records if SECRET in m])
 
+    def test_status_api(self):
+        connected = self.add(conn_kind='bambu', host='192.0.2.57', serial='ABC123456', access_code=SECRET)
+        plain = self.add(name='Snapmaker U1')
+        r = self.c.get('/api/printers/status')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json['poll_seconds'], 3)
+        by_id = {p['id']: p for p in r.json['printers']}
+        self.assertEqual(by_id[plain]['connection']['state'], 'not_configured')
+        self.assertEqual(by_id[connected]['connection']['state'], 'disabled')
+        self.assertIsNone(by_id[connected]['status'])
+        self.assertEqual(set(by_id[connected]), {'id', 'name', 'preset', 'connection', 'status'})
+        one = self.c.get('/api/printers/' + connected + '/status').json['printer']
+        self.assertEqual(one['name'], 'Workshop P1S')
+        self.assertEqual(self.c.get('/api/printers/nope/status').status_code, 404)
+        self.assertEqual(self.c.get('/api/printers/' + plain + '/camera.jpg').status_code, 404)
+        self.assertEqual(self.c.get('/api/printers/' + plain + '/camera.mjpeg').status_code, 404)
+        self.assertNotIn(SECRET, r.get_data(as_text=True))
+
+    def test_connection_test_uses_saved_code_and_never_returns_it(self):
+        id = self.add(conn_kind='bambu', host='192.0.2.57', serial='ABC123456', access_code=SECRET)
+        calls = []
+
+        def fake_test(host, serial, code):
+            calls.append((host, serial, code))
+            return {'result': 'auth_failed', 'message': 'The printer refused the access code.'}
+
+        self.app.extensions['printer_test_connection'] = fake_test
+        r = self.c.post('/api/printers/test', json={'id': id, 'host': '192.0.2.58', 'access_code': ''}, headers=self.h)
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertEqual(r.json['result'], 'auth_failed')
+        self.assertEqual(calls, [('192.0.2.58', 'ABC123456', SECRET)])
+        self.assertNotIn(SECRET, r.get_data(as_text=True))
+        # Typed values win; nothing is saved by testing.
+        self.c.post(
+            '/api/printers/test',
+            json={'host': '198.51.100.2', 'serial': 'XYZ987654', 'access_code': 'Other123'},
+            headers=self.h,
+        )
+        self.assertEqual(calls[-1], ('198.51.100.2', 'XYZ987654', 'Other123'))
+        self.assertEqual(self.stored(id)['host'], '192.0.2.57')
+        r = self.c.post('/api/printers/test', json={'host': '198.51.100.2'}, headers=self.h)
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.c.post('/api/printers/test', json={'id': id}).status_code, 403)
+
     def test_helpers(self):
         self.assertEqual(clean_host('Goliath3D.local.'), 'goliath3d.local')
-        self.assertEqual(clean_host('192.168.001.250'.replace('001', '1')), '192.168.1.250')
+        self.assertEqual(clean_host(' 192.0.2.250 '), '192.0.2.250')
         self.assertEqual(clean_serial(' 0948ad1b2c3d4e5 '), '0948AD1B2C3D4E5')
         p = public_printer({'id': 'a', 'access_code': SECRET, 'conn_enabled': 1})
         self.assertEqual(p, {'id': 'a', 'has_access_code': True, 'conn_enabled': True})

@@ -1,8 +1,15 @@
 """Read-only live printer routes: status, connection test and cameras."""
 
-from flask import Response, abort, jsonify
+import threading
+from datetime import datetime, timezone
+
+from flask import Response, abort, jsonify, request
 
 from printer_camera import BOUNDARY, CameraError, CameraHub
+from printer_connections import clean_access_code, clean_host, clean_serial
+from printer_status import test_connection
+
+POLL_SECONDS = 3
 
 
 def register_printer_live(app, db):
@@ -16,6 +23,42 @@ def register_printer_live(app, db):
         if not row:
             abort(404, 'Printer not found.')
         return dict(row)
+
+    app.extensions.setdefault('printer_test_connection', test_connection)
+    testing = threading.Lock()
+
+    def now_iso():
+        return datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+
+    @app.get('/api/printers/status')
+    def all_printer_status():
+        # Polled by the browser every few seconds; each call is quick and holds no thread.
+        return jsonify(printers=monitor.all(), now=now_iso(), poll_seconds=POLL_SECONDS)
+
+    @app.get('/api/printers/<id>/status')
+    def printer_status(id):
+        return jsonify(printer=monitor.status(printer_row(id)), now=now_iso(), poll_seconds=POLL_SECONDS)
+
+    @app.post('/api/printers/test')
+    def printer_test():
+        """Read-only check of connection settings (saved or typed in the form). Never changes anything."""
+        p = request.get_json()
+        if not isinstance(p, dict):
+            raise ValueError('Send the connection settings as an object.')
+        saved = printer_row(p['id']) if p.get('id') else {}
+        host = clean_host(p['host']) if p.get('host') else saved.get('host', '')
+        serial = clean_serial(p['serial']) if p.get('serial') else saved.get('serial', '')
+        code = clean_access_code(p['access_code']) if p.get('access_code') else saved.get('access_code', '')
+        if not (host and serial and code):
+            raise ValueError('Enter the IP address, serial number and access code first.')
+        if monitor.fake:
+            return jsonify(result='online', message='Development preview: no printer was contacted.')
+        if not testing.acquire(blocking=False):
+            return jsonify(error='A connection test is already running. Try again in a moment.'), 429
+        try:
+            return jsonify(app.extensions['printer_test_connection'](host, serial, code))
+        finally:
+            testing.release()
 
     def camera_row(id):
         row = printer_row(id)
