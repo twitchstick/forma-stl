@@ -175,7 +175,7 @@ def plate_picture(path, number, cache):
     from previews import normalize_image
 
     stat = path.stat()
-    key = hashlib.sha256(f'plate-v1:{number}:{path}:{stat.st_size}:{stat.st_mtime_ns}'.encode()).hexdigest()
+    key = hashlib.sha256(f'plate-v2:{number}:{path}:{stat.st_size}:{stat.st_mtime_ns}'.encode()).hexdigest()
     target = cache / (key + '.png')
     if target.exists():
         return target

@@ -419,6 +419,26 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal($('#printer-dashboard').hidden, false);
   assert.equal($$('img[src*="camera.mjpeg"]').length, 0);
 
+  // The Library shows what is printing now; a card opens that printer.
+  const strip = $('#now-printing');
+  assert.equal(strip.hidden, false);
+  assert.ok($$('.now-card').length >= 1);
+  const h2dCard = $('.now-card[data-now-printer="h2d"]');
+  assert.equal(h2dCard.querySelector('strong').textContent, 'Two-colour gear set');
+  assert.equal(h2dCard.querySelector('small').textContent, 'Bambu Lab H2D, 2h 32m left');
+  assert.equal(h2dCard.querySelector('.progress-ring text').textContent, '70%');
+  h2dCard.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await settle();
+  assert.equal(w.location.pathname, '/printers/h2d');
+  // With nothing printing the strip goes away.
+  const busy = status;
+  status = { ...busy, printers: [] };
+  w.document.dispatchEvent(new w.Event('visibilitychange'));
+  await settle();
+  assert.equal(strip.hidden, true);
+  assert.equal($$('.now-card').length, 0);
+  status = busy;
+
   assert.deepEqual(errors, []);
   console.log(
     'PASS: printer connection settings (write-only access code, test connection, save payload), Printers dashboard (cards, temperatures, AMS, alerts, snapshots, connect prompt, routing), live printer page (all stats, camera fallback, switching, no controls).'

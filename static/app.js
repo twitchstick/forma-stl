@@ -30,13 +30,18 @@ const sourceName = (m) => {
 const modelCollections = (m) => [...new Set([...(m.collections || []), ...(m.collection ? [m.collection] : [])])];
 const prettySource = (m) => sourceName(m).replace(/\.(com|org|net)$/, '');
 const canPreview = (m) => m.files.some((f) => /\.(3mf|stl|obj|zip)$/i.test(f.name));
+// The color behind a model's picture. The server draws plain STL files in the same one (previews.tint).
+const tintOf = (m) => 'tint-' + ((parseInt(m.id.slice(0, 2), 16) || 0) % 7);
+// Collections have no id, so their color follows the name.
+const tintOfName = (name) => 'tint-' + ([...name].reduce((sum, c) => sum + c.codePointAt(0), 0) % 7);
+// In the library the link around the picture names the model, so the picture needs no name of its own.
 function previewMarkup(m, className, detail = false) {
   const url = m.cover_id ? '/api/files/' + m.cover_id : canPreview(m) ? '/api/models/' + m.id + '/thumbnail' : '';
   // A thumbnail the server has not drawn yet waits its turn; see pumpThumbnails.
   const source = !detail && !m.cover_id && !loadedThumbnails.has(url) ? `data-thumbnail="${url}"` : `src="${url}"`;
   return url
-    ? `<img class="${className}" ${detail ? 'id="detail-cover"' : ''} data-model-image="${m.id}" data-photo-cover="${m.cover_id ? '1' : '0'}" ${source} alt="${escapeHTML(m.title)}" ${detail ? '' : 'loading="lazy"'}>`
-    : `<div class="${className} image-placeholder" ${detail ? 'id="detail-cover"' : ''}><span>⬡</span><small>No model preview · add a photo</small></div>`;
+    ? `<img class="${className} ${tintOf(m)}" ${detail ? 'id="detail-cover"' : ''} data-model-image="${m.id}" data-photo-cover="${m.cover_id ? '1' : '0'}" ${source} alt="${detail ? escapeHTML(m.title) : ''}" ${detail ? '' : 'loading="lazy"'}>`
+    : `<div class="${className} ${tintOf(m)} image-placeholder" ${detail ? 'id="detail-cover"' : ''}><span>⬡</span><small>No model preview · add a photo</small></div>`;
 }
 // Drawing a new thumbnail can take the server several seconds. Browsers allow six
 // connections per server, so a screenful of new models would leave none for anything
@@ -181,7 +186,7 @@ function cardMarkup(m) {
     .slice(0, 3)
     .map((t) => `<span>${escapeHTML(t)}</span>`)
     .join('');
-  return `<article class="model-card ${selectedModels.has(m.id) ? 'is-selected' : ''}">${selectionMode ? `<label class="card-selection"><input type="checkbox" data-select-id="${m.id}" aria-label="Select ${escapeHTML(m.title)}" ${selectedModels.has(m.id) ? 'checked' : ''}></label>` : ''}<a class="card-open" href="/models/${m.id}" data-open="${m.id}" aria-label="Open ${escapeHTML(m.title)}">${previewMarkup(m, 'card-image')}<div class="card-body"><div class="card-title-row"><h3>${escapeHTML(m.title)}</h3><span class="status-pill ${statusClass}">${escapeHTML(m.status)}</span></div><div class="creator">${escapeHTML(m.creator || 'Your collection')}<span class="source-label"> · ${escapeHTML(prettySource(m))}</span></div><div class="card-tags">${tags}${m.tags.length > 3 ? `<span>+${m.tags.length - 3}</span>` : ''}</div></div></a><button class="favorite-button ${m.favorite ? 'is-favorite' : ''}" data-favorite="${m.id}" aria-label="${m.favorite ? 'Remove from' : 'Add to'} favorites"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg></button><div class="card-footer"><span>${count} file${count === 1 ? '' : 's'}</span><span>${escapeHTML(added)}</span></div></article>`;
+  return `<article class="model-card ${selectedModels.has(m.id) ? 'is-selected' : ''}">${selectionMode ? `<label class="card-selection"><input type="checkbox" data-select-id="${m.id}" aria-label="Select ${escapeHTML(m.title)}" ${selectedModels.has(m.id) ? 'checked' : ''}></label>` : ''}<a class="card-open" href="/models/${m.id}" data-open="${m.id}" aria-label="Open ${escapeHTML(m.title)}">${previewMarkup(m, 'card-image')}<div class="card-body"><h3>${escapeHTML(m.title)}</h3><div class="card-meta"><span class="status-pill ${statusClass}">${escapeHTML(m.status)}</span><span class="creator">${escapeHTML(m.creator || prettySource(m))}</span></div><div class="card-tags">${tags}${m.tags.length > 3 ? `<span>+${m.tags.length - 3}</span>` : ''}</div></div></a><button class="favorite-button ${m.favorite ? 'is-favorite' : ''}" data-favorite="${m.id}" aria-label="${m.favorite ? 'Remove from' : 'Add to'} favorites"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg></button><div class="card-footer"><span>${count} file${count === 1 ? '' : 's'}</span><span>${escapeHTML(added)}</span></div></article>`;
 }
 // Cards are added as you scroll: drawing thousands at once is what makes a big
 // library slow. Filtering and search still cover the whole library.
@@ -242,7 +247,7 @@ function render() {
     collections
       .map(
         (name) =>
-          `<button class="collection-item ${view === 'collection' && activeCollection === name ? 'active' : ''}" data-collection="${escapeHTML(name)}"><span class="folder">▱</span>${escapeHTML(name)}<b>${collectionCounts.get(name) || 0}</b></button>`
+          `<button class="collection-item ${view === 'collection' && activeCollection === name ? 'active' : ''}" data-collection="${escapeHTML(name)}"><i class="collection-dot ${tintOfName(name)}"></i>${escapeHTML(name)}<b>${collectionCounts.get(name) || 0}</b></button>`
       )
       .join('') || '<div class="collection-empty">Your collections will live here</div>';
   $('#collection-options').innerHTML = collections
@@ -258,6 +263,13 @@ function render() {
   $('#source-filter').value = previousSource;
   const names = { all: 'Library', favorites: 'Favorites', queue: 'To print', printed: 'Printed' };
   $('#page-title').textContent = view === 'collection' ? activeCollection : names[view] || names.all;
+  const count = (n) => `${n} model${n === 1 ? '' : 's'}`;
+  $('#page-subtitle').textContent =
+    view === 'all' && models.length
+      ? count(models.length) + (queued ? `, ${queued} to print` : '')
+      : view === 'collection'
+        ? count(collectionCounts.get(activeCollection) || 0)
+        : '';
   libraryTitle();
   const base = models.filter(
     (m) =>
@@ -563,7 +575,7 @@ function openDetail(id, { push = true } = {}) {
   const statusClass = 'status-' + m.status.toLowerCase().replace(/\s+/g, '-');
   $('#detail-content').innerHTML =
     `<div class="model-page-bar"><a class="back-link" href="/" data-back>${backIcon}Library</a><div class="detail-actions"><button class="button secondary icon-button ${m.favorite ? 'is-favorite' : ''}" id="detail-favorite" aria-label="${m.favorite ? 'Remove from' : 'Add to'} favorites">${heartIcon}</button><button class="button primary" id="edit-model">Edit model</button></div></div>` +
-    `<div class="model-layout"><div class="model-media"><div class="model-stage">${previewMarkup(m, 'detail-cover', true)}<div class="viewer-stage" id="viewer-stage" hidden><div id="viewer-canvas-host"></div><p class="viewer-status" id="viewer-status" role="status"></p></div></div>` +
+    `<div class="model-layout"><div class="model-media"><div class="model-stage ${tintOf(m)}">${previewMarkup(m, 'detail-cover', true)}<div class="viewer-stage" id="viewer-stage" hidden><div id="viewer-canvas-host"></div><p class="viewer-status" id="viewer-status" role="status"></p></div></div>` +
     `${thumbs ? `<div class="detail-gallery">${thumbs}</div>` : ''}<div class="media-footer"><p class="viewer-meta" id="viewer-meta"></p><button class="text-button" id="set-cover" hidden>Use as cover</button></div></div>` +
     `<div class="detail-body"><div class="detail-heading"><div><div class="eyebrow">${escapeHTML(prettySource(m))}</div><h2>${escapeHTML(m.title)}</h2><div class="creator">${escapeHTML(m.creator ? 'by ' + m.creator : 'Your collection')}${modelCollections(m).length ? ' · ' + escapeHTML(modelCollections(m).join(' · ')) : ''}</div></div></div>` +
     `<div class="card-tags"><span class="status-pill ${statusClass}">${escapeHTML(m.status)}</span>${m.tags.map((t) => `<span>${escapeHTML(t)}</span>`).join('')}</div>` +
@@ -813,7 +825,7 @@ function applyTheme(choice) {
   try {
     localStorage.setItem('forma-theme', choice);
   } catch {}
-  document.querySelector('meta[name="theme-color"]').content = resolved === 'dark' ? '#141311' : '#f7f5f0';
+  document.querySelector('meta[name="theme-color"]').content = resolved === 'dark' ? '#2f4d57' : '#e4edec';
 }
 themeSelect.onchange = () => applyTheme(themeSelect.value);
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {

@@ -174,8 +174,8 @@ const base = {
     /Spools2Filament left730 gRunning low1Used, 30 days480 gCost, 30 days\$9\.60/
   );
   assert.equal($$('.spool-card').length, 2);
-  assert.match($('#spool-grid').textContent, /Bambu <Lab> PLA one\+1640 g of 1 kgP1S · AMS A · Slot 2/);
-  assert.match($('#spool-grid').textContent, /PLA twoLow\+190 g of 1 kgOn the shelf · \$25\.00/);
+  assert.match($('#spool-grid').textContent, /\+1Bambu <Lab> PLA one640 g of 1 kgP1S · AMS A · Slot 2/);
+  assert.match($('#spool-grid').textContent, /Low\+1Bambu <Lab> PLA two90 g of 1 kgOn the shelf · \$25\.00/);
   assert.equal($('#filament b, #filament lab, #filament hf'), null);
   await page.change($('#spool-show'), 'finished');
   assert.match($('#spool-grid').textContent, /PLA gone.*Used up/);
@@ -295,7 +295,7 @@ const base = {
     attention: [job],
   });
   assert.equal(many.$$('.spool-card').length, 4);
-  assert.match(many.$('#spool-grid').textContent, /PLA Black×3\+12\.3 kg in 3 spools1 in a printer/);
+  assert.match(many.$('#spool-grid').textContent, /×3\+1Bambu <Lab> PLA Black2\.3 kg in 3 spools1 in a printer/);
   assert.equal(many.$('.spool-group'), null);
   many.$('[data-group]').click();
   assert.equal(many.$('[data-group]').getAttribute('aria-expanded'), 'true');

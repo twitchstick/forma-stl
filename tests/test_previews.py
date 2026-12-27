@@ -1,3 +1,4 @@
+import hashlib
 import io
 import os
 import tempfile
@@ -41,6 +42,42 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(image.size, (600, 450))
         self.assertGreater(len(image.getcolors(1000000)), 20)
         self.assertNotEqual(image.getpixel((300, 225)), image.getpixel((0, 0)))
+
+    def test_rendered_models_stand_upright_on_a_clear_background(self):
+        model = self.root / 'lamp.stl'
+        base = trimesh.creation.box(extents=(30, 30, 4))
+        pole = trimesh.creation.box(extents=(4, 4, 40))
+        pole.apply_translation((0, 0, 22))
+        trimesh.util.concatenate([base, pole]).export(model)
+        image = Image.open(io.BytesIO(generate_preview(model, '#5fa8dc')))
+        alpha = image.getchannel('A')
+        self.assertEqual(alpha.getpixel((0, 0)), 0)
+
+        def width(y):
+            return sum(alpha.getpixel((x, y)) == 255 for x in range(image.width))
+
+        rows = [y for y in range(image.height) if width(y)]
+        self.assertLess(width(rows[len(rows) // 5]), width(rows[-len(rows) // 5]))
+        red, _, blue, _ = image.getpixel((300, rows[len(rows) // 5]))
+        self.assertGreater(blue, red)
+
+    def test_slicer_pictures_keep_a_clear_background(self):
+        picture = io.BytesIO()
+        Image.new('RGBA', (60, 40), (0, 0, 0, 0)).save(picture, 'PNG')
+        model = self.root / 'clear.3mf'
+        with zipfile.ZipFile(model, 'w') as z:
+            z.writestr('Metadata/thumbnail.png', picture.getvalue())
+        self.assertEqual(Image.open(io.BytesIO(generate_preview(model))).getpixel((5, 5))[3], 0)
+
+    def test_a_new_picture_replaces_the_one_an_older_version_saved(self):
+        model = self.root / 'cube.stl'
+        trimesh.creation.box(extents=(10, 10, 10)).export(model)
+        stat, cache = model.stat(), self.root / 'cache'
+        cache.mkdir()
+        old = cache / (hashlib.sha256(f'v2:{model}:{stat.st_size}:{stat.st_mtime_ns}'.encode()).hexdigest() + '.png')
+        old.write_bytes(b'old')
+        self.assertTrue(cached_preview(model, cache).is_file())
+        self.assertFalse(old.exists())
 
     def test_zip_nested_3mf_preserves_embedded_photo(self):
         inner = io.BytesIO()

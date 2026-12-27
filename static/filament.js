@@ -85,9 +85,18 @@ function whereIs(s) {
   const printer = filament.printers.find((p) => p.id === s.printer_id);
   return printer ? [printer.name, slotOf(s)?.label].filter(Boolean).join(' · ') : 'In a printer';
 }
-function spoolBar(s) {
-  const percent = Math.round((100 * s.left_grams) / s.net_grams);
-  return `<div class="spool-bar${s.low ? ' is-low' : ''}"><span data-progress="${percent}"></span></div>`;
+// A spool seen from the side: the winding shrinks as filament is used.
+function spoolPicture(color, share) {
+  const hub = 15,
+    edge = hub + 28 * Math.max(0, Math.min(1, share || 0)),
+    turns = edge > hub + 4 ? [0.25, 0.5, 0.75].map((k) => hub + (edge - hub) * k) : [],
+    fill = /^#[0-9a-f]{6}$/i.test(color || '') ? color : 'none';
+  return (
+    `<svg class="spool-picture" viewBox="0 0 100 100" aria-hidden="true"><circle class="spool-side" cx="50" cy="50" r="48"/>` +
+    `<circle class="spool-winding" cx="50" cy="50" r="${edge.toFixed(1)}" fill="${fill}"/>` +
+    turns.map((r) => `<circle class="spool-turns" cx="50" cy="50" r="${r.toFixed(1)}"/>`).join('') +
+    `<circle class="spool-hub" cx="50" cy="50" r="${hub}"/></svg>`
+  );
 }
 const anotherButton = (s) =>
   `<button class="spool-another" data-another="${escapeHTML(s.id)}" title="Add another one" aria-label="${escapeHTML('Add another ' + s.label)}">+1</button>`;
@@ -98,8 +107,8 @@ function spoolCard(s) {
       s.price != null && showMoney(s.price, filament.settings.currency),
     ];
   return (
-    `<article class="spool-card${s.finished_at ? ' is-finished' : ''}"><div class="spool-title">${spoolDot(s.color)}<button data-spool="${id}">${escapeHTML(s.label)}</button>${s.low ? '<span class="spool-low">Low</span>' : ''}${anotherButton(s)}</div>` +
-    `${spoolBar(s)}<p class="spool-left"><strong>${showGrams(s.left_grams)}</strong> of ${showGrams(s.net_grams)}</p>` +
+    `<article class="spool-card${s.finished_at ? ' is-finished' : ''}"><div class="spool-top">${spoolPicture(s.color, s.left_grams / s.net_grams)}${s.low ? '<span class="spool-low">Low</span>' : ''}${anotherButton(s)}</div>` +
+    `<div class="spool-title"><button data-spool="${id}">${escapeHTML(s.label)}</button></div><p class="spool-left"><strong>${showGrams(s.left_grams)}</strong> of ${showGrams(s.net_grams)}</p>` +
     `<p class="job-meta">${escapeHTML(details.filter(Boolean).join(' · '))}</p></article>`
   );
 }
@@ -118,14 +127,13 @@ function groupCard(spools) {
     isOpen = openGroups.has(key),
     loaded = spools.filter((s) => s.printer_id).length,
     left = sumGrams(spools),
-    total = { left_grams: left, net_grams: first.net_grams * spools.length, low: spools.every((s) => s.low) },
     rows = spools.map(
       (s) =>
         `<li><button data-spool="${escapeHTML(s.id)}">${showGrams(s.left_grams)}</button><small>${escapeHTML(s.finished_at ? 'Used up' : whereIs(s))}</small>${s.low ? '<span class="spool-low">Low</span>' : ''}</li>`
     );
   return (
-    `<article class="spool-card${first.finished_at ? ' is-finished' : ''}${isOpen ? ' is-open' : ''}"><div class="spool-title">${spoolDot(first.color)}<button data-group="${escapeHTML(key)}" aria-expanded="${isOpen}">${escapeHTML(first.label)}</button><span class="spool-count">×${spools.length}</span>${anotherButton(first)}</div>` +
-    `${spoolBar(total)}<p class="spool-left"><strong>${showGrams(left)}</strong> in ${spools.length} spools</p>` +
+    `<article class="spool-card${first.finished_at ? ' is-finished' : ''}${isOpen ? ' is-open' : ''}"><div class="spool-top">${spoolPicture(first.color, left / (first.net_grams * spools.length))}${spools.every((s) => s.low) ? '<span class="spool-low">Low</span>' : ''}<span class="spool-count">×${spools.length}</span>${anotherButton(first)}</div>` +
+    `<div class="spool-title"><button data-group="${escapeHTML(key)}" aria-expanded="${isOpen}">${escapeHTML(first.label)}</button></div><p class="spool-left"><strong>${showGrams(left)}</strong> in ${spools.length} spools</p>` +
     `<p class="job-meta">${loaded ? `${loaded} in a printer` : first.finished_at ? 'Used up' : 'On the shelf'}</p>` +
     `${isOpen ? `<ul class="spool-group">${rows.join('')}</ul>` : ''}</article>`
   );
@@ -709,7 +717,7 @@ async function openScanned(code) {
   const s = scanned;
   $('#scan-spool-heading').textContent = s.label;
   $('#scan-spool-facts').innerHTML =
-    `${spoolBar(s)}<p class="spool-left"><strong>${showGrams(s.left_grams)}</strong> of ${showGrams(s.net_grams)} · ${escapeHTML(s.finished_at ? 'Used up' : whereIs(s))}</p>`;
+    `<div class="scan-facts">${spoolPicture(s.color, s.left_grams / s.net_grams)}<p class="spool-left"><strong>${showGrams(s.left_grams)}</strong> of ${showGrams(s.net_grams)}<br>${escapeHTML(s.finished_at ? 'Used up' : whereIs(s))}</p></div>`;
   const choice = (p, slot, words) => {
     const loaded = spoolAt(p.id, slot.slot),
       now = loaded ? loaded.label : slot.empty ? 'Empty' : slot.name || slot.material;

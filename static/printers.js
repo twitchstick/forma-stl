@@ -40,7 +40,9 @@ function liveEta(iso) {
   if (Number.isNaN(date.getTime())) return '';
   const time = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const days = Math.round((new Date(date).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
-  return days === 0 ? time : (days === 1 ? 'tomorrow ' : date.toLocaleDateString([], { weekday: 'short' }) + ' ') + time;
+  return days === 0
+    ? time
+    : (days === 1 ? 'tomorrow ' : date.toLocaleDateString([], { weekday: 'short' }) + ' ') + time;
 }
 function liveAgo(iso) {
   if (!iso) return 'never';
@@ -50,7 +52,14 @@ function liveAgo(iso) {
   if (seconds < 5400) return Math.round(seconds / 60) + ' min ago';
   return new Date(iso).toLocaleString([], { hour: 'numeric', minute: '2-digit', month: 'short', day: 'numeric' });
 }
-const STATE_KEYS = { RUNNING: 'printing', PREPARE: 'preparing', PAUSE: 'paused', FINISH: 'finished', FAILED: 'failed', IDLE: 'idle' };
+const STATE_KEYS = {
+  RUNNING: 'printing',
+  PREPARE: 'preparing',
+  PAUSE: 'paused',
+  FINISH: 'finished',
+  FAILED: 'failed',
+  IDLE: 'idle',
+};
 function liveState(p) {
   const c = p.connection || {},
     s = p.status;
@@ -94,7 +103,9 @@ function layerText(job) {
   return job?.layer != null && job.total_layers ? `Layer ${job.layer} / ${job.total_layers}` : '';
 }
 function swatch(t, large = false) {
-  const title = [t.material || 'Empty', t.name, t.remaining != null ? t.remaining + '% left' : ''].filter(Boolean).join(' · ');
+  const title = [t.material || 'Empty', t.name, t.remaining != null ? t.remaining + '% left' : '']
+    .filter(Boolean)
+    .join(' · ');
   return `<span class="ams-swatch${t.empty ? ' is-empty' : ''}${t.active ? ' is-active' : ''}${large ? ' is-large' : ''}" title="${escapeHTML(title)}"${t.color ? ` data-swatch="${escapeHTML(t.color)}"` : ''}><i></i>${large ? '' : `<small>${t.remaining != null ? t.remaining + '%' : t.empty || t.tracked === false ? '' : '?'}</small>`}</span>`;
 }
 function alertsFor(s) {
@@ -119,6 +130,7 @@ async function loadLiveStatus() {
     livePollSeconds = Math.max(2, Number(result.poll_seconds) || 3);
     $('#printer-dashboard-message').hidden = true;
     updatePrintersCount();
+    renderNowPrinting();
     if (liveMode === 'dashboard') renderPrinterDashboard();
     if (liveMode === 'page' && typeof renderPrinterPage === 'function') renderPrinterPage();
   } catch (error) {
@@ -132,13 +144,45 @@ function updatePrintersCount() {
   $('#printers-nav-count').textContent = busy || '';
   $('#printers-nav-count').title = busy ? busy + ' printing' : '';
 }
+// The library shows what is printing right now, above the models.
+function progressRing(percent) {
+  const known = percent != null,
+    share = Math.max(0, Math.min(100, Number(percent) || 0));
+  return `<svg class="progress-ring" viewBox="0 0 62 62" aria-hidden="true"><circle cx="31" cy="31" r="26"/>${share ? `<circle cx="31" cy="31" r="26" pathLength="100" stroke-dasharray="${share} 200" transform="rotate(-90 31 31)"/>` : ''}<text x="31" y="36">${known ? share + '%' : '…'}</text></svg>`;
+}
+function nowPrintingCard(p) {
+  const job = p.status?.job || {},
+    state = liveState(p),
+    time = job.remaining_minutes ? liveDuration(job.remaining_minutes) + ' left' : state.label;
+  return `<a class="now-card${state.key === 'paused' ? ' is-paused' : ''}" href="/printers/${escapeHTML(p.id)}" data-now-printer="${escapeHTML(p.id)}">${progressRing(job.percent)}<span><strong>${escapeHTML(job.name || 'Printing')}</strong><small>${escapeHTML([p.name, state.key === 'paused' ? 'Paused' : time].join(', '))}</small></span></a>`;
+}
+function renderNowPrinting() {
+  const busy = livePrinters.filter(isActive),
+    markup = busy.map(nowPrintingCard).join(''),
+    strip = $('#now-printing');
+  strip.hidden = !busy.length;
+  if (strip.dataset.shown !== markup) strip.innerHTML = markup;
+  strip.dataset.shown = markup;
+}
+$('#now-printing').addEventListener('click', (e) => {
+  const card = e.target.closest('[data-now-printer]');
+  if (!card || e.metaKey || e.ctrlKey || e.shiftKey || e.button > 0) return;
+  e.preventDefault();
+  openPrinterPage(card.dataset.nowPrinter);
+});
+// Away from the printer pages the numbers matter less, so they refresh less often.
+const IDLE_POLL_SECONDS = 20;
 function schedulePoll() {
   clearTimeout(livePollTimer);
-  if (!printersOpen() || document.visibilityState === 'hidden') return;
-  livePollTimer = setTimeout(async () => {
-    await loadLiveStatus();
-    schedulePoll();
-  }, livePollSeconds * 1000);
+  if (document.visibilityState === 'hidden') return;
+  if (!printersOpen() && !livePrinters.some((p) => p.connection?.kind && p.connection.enabled)) return;
+  livePollTimer = setTimeout(
+    async () => {
+      await loadLiveStatus();
+      schedulePoll();
+    },
+    (printersOpen() ? livePollSeconds : IDLE_POLL_SECONDS) * 1000
+  );
 }
 
 // ---------- Opening and leaving ----------
@@ -168,8 +212,8 @@ function closePrinters() {
   if (typeof leavePrinterPage === 'function') leavePrinterPage();
   liveMode = null;
   stopSnapshots();
-  clearTimeout(livePollTimer);
   document.body.classList.remove('viewing-printers');
+  schedulePoll();
   $('#printer-dashboard').hidden = true;
   $('#printer-page').hidden = true;
   $('#printers-nav').classList.remove('active');
@@ -230,10 +274,13 @@ function printerCard(p) {
       trays = (s?.ams?.units || []).flatMap((u) => u.trays),
       alerts = alertsFor(s);
     const nozzleTemps = (temps.nozzles || []).map(
-      (n) => `<div><dt>${escapeHTML(n.label.replace(' nozzle', '').replace('Toolhead', 'Tool'))}</dt><dd>${liveTemp(n)}</dd></div>`
+      (n) =>
+        `<div><dt>${escapeHTML(n.label.replace(' nozzle', '').replace('Toolhead', 'Tool'))}</dt><dd>${liveTemp(n)}</dd></div>`
     );
     body =
-      (job.name && isActive(p) ? `<p class="printer-job" title="${escapeHTML(job.name)}">${escapeHTML(job.name)}</p>` : '') +
+      (job.name && isActive(p)
+        ? `<p class="printer-job" title="${escapeHTML(job.name)}">${escapeHTML(job.name)}</p>`
+        : '') +
       (isActive(p) ? progressBar(s, 'Progress of ' + p.name) : '') +
       (isActive(p)
         ? `<p class="printer-times">${timeLine(s).map(escapeHTML).join(' · ')}${layerText(job) ? `<span>${escapeHTML(layerText(job))}</span>` : ''}</p>`
@@ -243,7 +290,9 @@ function printerCard(p) {
       (s
         ? `<dl class="printer-temps">${nozzleTemps.join('')}<div><dt>Bed</dt><dd>${liveTemp(temps.bed)}</dd></div>${temps.chamber && temps.chamber.current != null ? `<div><dt>Chamber</dt><dd>${liveTemp(temps.chamber)}</dd></div>` : ''}</dl>`
         : '') +
-      (trays.length ? `<div class="ams-strip" aria-label="Loaded filament">${trays.map((t) => swatch(t)).join('')}</div>` : '') +
+      (trays.length
+        ? `<div class="ams-strip" aria-label="Loaded filament">${trays.map((t) => swatch(t)).join('')}</div>`
+        : '') +
       (alerts
         ? `<a class="printer-alert" href="/printers/${id}" data-printer-open="${id}">${alerts} ${alerts === 1 ? 'alert' : 'alerts'} · ${escapeHTML(s.errors.print_error?.code || s.errors.hms[0]?.code || '')}</a>`
         : '') +
@@ -260,7 +309,10 @@ function renderPrinterDashboard() {
   $('#printer-dashboard-empty').hidden = livePrinters.length !== 0 || !liveLoaded;
   // Keep camera pictures already on screen while the numbers refresh.
   const pictures = new Map(
-    [...grid.querySelectorAll('img.printer-snapshot[src]')].map((img) => [img.closest('[data-printer-card]').dataset.printerCard, img])
+    [...grid.querySelectorAll('img.printer-snapshot[src]')].map((img) => [
+      img.closest('[data-printer-card]').dataset.printerCard,
+      img,
+    ])
   );
   grid.innerHTML = livePrinters.map(printerCard).join('');
   grid.querySelectorAll('img.printer-snapshot').forEach((img) => {
@@ -409,16 +461,16 @@ function liveStats(p) {
     const errors = s.errors || {},
       items = [
         ...(errors.print_error
-          ? [`<li class="alert-item"><strong>Print error ${escapeHTML(errors.print_error.code)}</strong><small>${escapeHTML(errors.print_error.text)}</small></li>`]
+          ? [
+              `<li class="alert-item"><strong>Print error ${escapeHTML(errors.print_error.code)}</strong><small>${escapeHTML(errors.print_error.text)}</small></li>`,
+            ]
           : []),
         ...(errors.hms || []).map(
           (h) =>
             `<li class="alert-item severity-${escapeHTML(h.severity)}"><strong>${wikiLink(h)}</strong><small>${escapeHTML(h.text)}</small></li>`
         ),
       ];
-    alertsPanel = (
-      `<section class="live-panel${items.length ? ' has-alerts' : ''}"><h3>Alerts${items.length ? ' · ' + items.length : ''}</h3>${items.length ? `<ul class="alert-list">${items.join('')}</ul>` : `<p class="hint">${isU1(p) ? 'No errors reported.' : 'No errors or HMS messages.'}</p>`}</section>`
-    );
+    alertsPanel = `<section class="live-panel${items.length ? ' has-alerts' : ''}"><h3>Alerts${items.length ? ' · ' + items.length : ''}</h3>${items.length ? `<ul class="alert-list">${items.join('')}</ul>` : `<p class="hint">${isU1(p) ? 'No errors reported.' : 'No errors or HMS messages.'}</p>`}</section>`;
     if (items.length) panels.push(alertsPanel);
     const nozzles = temps.nozzles || [];
     panels.push(
@@ -436,16 +488,14 @@ function liveStats(p) {
     );
     const units = s.ams?.units || [],
       external = s.ams?.external;
-    amsPanel = (
-      `<section class="live-panel live-ams"><h3>Filament</h3>${
-        units
-          .map(
-            (u) =>
-              `<div class="ams-unit"><div class="ams-unit-heading"><strong>${escapeHTML(u.name)}</strong><span>${[u.humidity_percent != null ? 'Humidity ' + u.humidity_percent + '%' : '', u.humidity_percent == null && u.humidity_level != null ? 'Humidity level ' + u.humidity_level + '/5 (1 is wettest)' : '', u.temperature != null ? u.temperature + '°C' : ''].filter(Boolean).map(escapeHTML).join(' · ')}</span></div><ul class="tray-list">${u.trays.map((t) => trayRow(t, (u.slot || 'Slot') + ' ' + ((t.id ?? 0) + 1))).join('')}</ul></div>`
-          )
-          .join('') || `<p class="hint">${isU1(p) ? 'No filament reported.' : 'No AMS reported.'}</p>`
-      }${external ? `<div class="ams-unit"><div class="ams-unit-heading"><strong>External spool</strong></div><ul class="tray-list">${trayRow(external, 'Spool')}</ul></div>` : ''}</section>`
-    );
+    amsPanel = `<section class="live-panel live-ams"><h3>Filament</h3>${
+      units
+        .map(
+          (u) =>
+            `<div class="ams-unit"><div class="ams-unit-heading"><strong>${escapeHTML(u.name)}</strong><span>${[u.humidity_percent != null ? 'Humidity ' + u.humidity_percent + '%' : '', u.humidity_percent == null && u.humidity_level != null ? 'Humidity level ' + u.humidity_level + '/5 (1 is wettest)' : '', u.temperature != null ? u.temperature + '°C' : ''].filter(Boolean).map(escapeHTML).join(' · ')}</span></div><ul class="tray-list">${u.trays.map((t) => trayRow(t, (u.slot || 'Slot') + ' ' + ((t.id ?? 0) + 1))).join('')}</ul></div>`
+        )
+        .join('') || `<p class="hint">${isU1(p) ? 'No filament reported.' : 'No AMS reported.'}</p>`
+    }${external ? `<div class="ams-unit"><div class="ams-unit-heading"><strong>External spool</strong></div><ul class="tray-list">${trayRow(external, 'Spool')}</ul></div>` : ''}</section>`;
   }
   panels.push(
     `<section class="live-panel"><h3>Connection</h3><dl class="live-grid">${row('Status', `<strong>${escapeHTML({ online: 'Online', offline: 'Offline', connecting: 'Connecting', auth_failed: isU1(p) ? 'API key needed' : 'Access code refused' }[c.state] || c.state || '')}</strong>${c.stale ? '<small>no recent data</small>' : ''}`)}${row('Last update', `<strong>${escapeHTML(liveAgo(c.updated_at))}</strong>`)}${row('Type', isU1(p) ? 'Snapmaker U1, read-only' : 'Bambu Lab LAN, read-only')}</dl></section>`
@@ -584,5 +634,5 @@ $('#printer-page-content').addEventListener('click', (e) => {
 });
 
 // The sidebar shows how many printers are busy; deep links open straight away.
-loadLiveStatus().catch(() => {});
+loadLiveStatus().then(schedulePoll, () => {});
 if (location.pathname.startsWith('/printers')) printerRoute();

@@ -16,9 +16,20 @@ import workers
 
 MAX_MODEL_BYTES = 256 * 1024 * 1024
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
-PREVIEW_VERSION = 'v2'
+PREVIEW_VERSION = 'v3'
+OLD_VERSION = 'v2'
+# Filament colors for drawn models. static/forma.css has the same list as .tint-0 to .tint-6.
+TINTS = ('#ef8f6b', '#5fa8dc', '#f0bb4a', '#e27a86', '#57b59a', '#a585dd', '#8d9bb0')
 RENDER_LOCK = threading.Lock()
 MODEL_PARTS = ('.stl', '.obj', '.3mf')
+
+
+def tint(model_id):
+    """The color a model is drawn in; tintOf in static/app.js puts the same one behind it."""
+    try:
+        return TINTS[int(model_id[:2], 16) % len(TINTS)]
+    except ValueError:
+        return TINTS[0]
 
 
 def embedded_image(archive):
@@ -68,10 +79,10 @@ def normalize_image(body):
             raise ValueError('Embedded image is too large.')
         image = ImageOps.exif_transpose(original).convert('RGBA')
         image.thumbnail((720, 540))
-        background = Image.new('RGBA', image.size, '#efeee7')
-        background.alpha_composite(image)
+        # Keep clear backgrounds clear: the page puts its own color behind the picture.
+        solid = image.getextrema()[3][0] == 255
         result = io.BytesIO()
-        background.convert('RGB').save(result, format='PNG', optimize=True)
+        (image.convert('RGB') if solid else image).save(result, format='PNG', optimize=True)
         return result.getvalue()
 
 
@@ -372,10 +383,10 @@ def load_geometry(path):
 # ---------- Thumbnails ----------
 
 
-def render_mesh(vertices, faces):
+def render_mesh(vertices, faces, color=TINTS[0]):
     """Software orthographic render. No browser, GPU or display server needed."""
     import numpy as np
-    from PIL import Image, ImageDraw, ImageFilter
+    from PIL import Image, ImageColor, ImageDraw, ImageFilter
 
     vertices, faces = simplified(vertices, faces, 60_000)
     triangles = np.asarray(vertices, dtype=np.float64)[np.asarray(faces)]
@@ -383,7 +394,7 @@ def render_mesh(vertices, faces):
     center = (vertices.min(axis=0) + vertices.max(axis=0)) / 2
     triangles -= center
     # Right, up and camera vectors form an isometric camera basis.
-    right = np.array([1, -1, 0], dtype=float) / math.sqrt(2)
+    right = np.array([-1, 1, 0], dtype=float) / math.sqrt(2)
     camera = np.array([1, 1, 0.85], dtype=float)
     camera /= np.linalg.norm(camera)
     up = np.cross(camera, right)
@@ -394,18 +405,17 @@ def render_mesh(vertices, faces):
     projected = (projected - (low + high) / 2) * scale + np.array([360, 255])
     normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
-    light = np.array([-0.4, -0.6, 1.0])
+    light = np.array([0.5, 0.1, 1.0])
     light /= np.linalg.norm(light)
     shades = np.clip(0.58 + 0.42 * (normals @ light), 0.25, 1)
-    colors = (np.array([198, 139, 108])[None, :] * shades[:, None]).astype(int)
+    colors = (np.array(ImageColor.getrgb(color))[None, :] * shades[:, None]).astype(int)
     depth = (triangles @ camera).mean(axis=1)
-    image = Image.new('RGB', (720, 540), '#efeee7')
-    shadow = Image.new('RGBA', image.size)
+    shadow = Image.new('RGBA', (720, 540), (0, 0, 0, 0))
     draw_shadow = ImageDraw.Draw(shadow)
     width = max(50, min(470, float(span[0] * scale) * 0.8))
     bottom = min(495, float(projected[:, :, 1].max()) + 12)
-    draw_shadow.ellipse((360 - width / 2, bottom - 12, 360 + width / 2, bottom + 12), fill=(84, 76, 57, 40))
-    image.paste(shadow.filter(ImageFilter.GaussianBlur(12)), (0, 0), shadow.filter(ImageFilter.GaussianBlur(12)))
+    draw_shadow.ellipse((360 - width / 2, bottom - 12, 360 + width / 2, bottom + 12), fill=(0, 0, 0, 60))
+    image = shadow.filter(ImageFilter.GaussianBlur(12))
     draw = ImageDraw.Draw(image)
     for index in np.argsort(depth):
         points = [tuple(p) for p in projected[index]]
@@ -416,7 +426,7 @@ def render_mesh(vertices, faces):
     return result.getvalue()
 
 
-def generate_preview(path):
+def generate_preview(path, color=TINTS[0]):
     """PNG thumbnail: an image embedded by the slicer if there is one, otherwise a render."""
     suffix = path.suffix.lower()
     if suffix in ('.3mf', '.zip'):
@@ -433,13 +443,13 @@ def generate_preview(path):
                                 return image
     elif suffix not in MODEL_PARTS:
         raise ValueError('Automatic previews support STL, OBJ, 3MF and model ZIP files.')
-    return render_mesh(*load_geometry(path))
+    return render_mesh(*load_geometry(path), color)
 
 
-def cached_preview(path, cache):
+def cached_preview(path, cache, color=TINTS[0]):
     stat = path.stat()
-    identity = f'{PREVIEW_VERSION}:{path}:{stat.st_size}:{stat.st_mtime_ns}'
-    key = hashlib.sha256(identity.encode()).hexdigest()
+    source = f'{path}:{stat.st_size}:{stat.st_mtime_ns}'
+    key = hashlib.sha256(f'{PREVIEW_VERSION}:{color}:{source}'.encode()).hexdigest()
     cache.mkdir(exist_ok=True)
     destination = cache / (key + '.png')
     error_file = cache / (key + '.error')
@@ -454,10 +464,12 @@ def cached_preview(path, cache):
         if error_file.exists():
             raise ValueError(error_file.read_text())
         try:
-            body = workers.run(generate_preview, path)
+            body = workers.run(generate_preview, path, color)
             temporary = destination.with_suffix('.tmp')
             temporary.write_bytes(body)
             os.replace(temporary, destination)
+            old = hashlib.sha256(f'{OLD_VERSION}:{source}'.encode()).hexdigest()
+            (cache / (old + '.png')).unlink(missing_ok=True)
             return destination
         except Exception as exc:
             error_file.write_text('A preview could not be generated for this file. Add a cover photo using Edit model.')

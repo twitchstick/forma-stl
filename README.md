@@ -7,6 +7,8 @@ A personal, self-hosted STL library for Unraid with dark, light and system appea
 - Photo-first grid and list views; photo galleries and selectable covers.
 - A page for every model at its own address (`/models/<id>`), so Back, bookmarks and shared links work. Turn STL, 3MF, OBJ and zipped models in 3D right in the browser; the server sends a simplified copy (at most 150,000 triangles, cached in `/data/meshes`) so large files stay quick on phones.
 - Automatic previews for existing and new entries: use embedded 3MF creator photos first, then slicer thumbnails, with software-rendered STL/OBJ/3MF geometry as a fallback. Model ZIPs can supply an embedded photo or a model preview too. Uploaded/source-page cover photos take priority.
+- Models without a photo get a drawn preview, each in one of seven colors that stays the same everywhere in Forma. Previews are redrawn once after an update that changes how they look, the first time each one is shown.
+- The Library shows what your connected printers are printing now, with progress and time left.
 - Search titles, creators, descriptions, collections, and tags.
 - Bulk edit selected models: add/remove tags, assign/clear collections, change print status and favorite state.
 - A read-only folder watcher checks every 15 minutes by default and queues new/changed folders in the Import inbox for approval.
@@ -81,7 +83,7 @@ Keep the app on your trusted LAN, VPN, or HTTPS reverse proxy. Use HTTPS for rem
 
 ## App icon and font
 
-Forma uses the layered cube icon in its sidebar and browser tab. The interface typeface is Geist, bundled in `static/fonts` under the SIL Open Font License (`static/fonts/Geist-OFL.txt`), so pages make no requests to outside font services. The Unraid container label `net.unraid.docker.icon` and template `Icon` point to the copy of `static/app-icon.png` on GitHub, so they work for any server address. Set `FORMA_ICON_URL` for Compose to use a different icon. This one static logo is readable without signing in so Unraid can cache it; catalog data and other routes still require sign-in when a password is configured.
+Headings are set in Chakra Petch and everything else in Barlow. Both are bundled in `static/fonts` under the SIL Open Font License (`ChakraPetch-OFL.txt` and `Barlow-OFL.txt`), so pages make no requests to outside font services. The Unraid container label `net.unraid.docker.icon` and template `Icon` point to the copy of `static/app-icon.png` on GitHub, so they work for any server address. Set `FORMA_ICON_URL` for Compose to use a different icon. This one static logo is readable without signing in so Unraid can cache it; catalog data and other routes still require sign-in when a password is configured.
 
 ## MakerWorld collections and saved models
 

@@ -22,7 +22,7 @@ from urllib.parse import urljoin, urlsplit
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException
 from werkzeug.utils import secure_filename
-from previews import MESH_FORMATS, cached_mesh, cached_preview
+from previews import MESH_FORMATS, cached_mesh, cached_preview, tint
 from library_services import LibraryServices
 from makerworld_import import MakerWorldBridge
 from catalog_tools import register_catalog_tools
@@ -213,7 +213,10 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
             '/login',
             '/static/login.js',
             '/static/login.css',
-            '/static/fonts/Geist-Variable.woff2',
+            '/static/fonts/Barlow-400.woff2',
+            '/static/fonts/Barlow-500.woff2',
+            '/static/fonts/Barlow-600.woff2',
+            '/static/fonts/ChakraPetch-700.woff2',
             '/static/manifest.webmanifest',
             '/static/icons/icon-192.png',
             '/static/icons/icon-512.png',
@@ -665,7 +668,7 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
             if not path.is_relative_to(root) or not path.is_file() or path.suffix.lower() not in priority:
                 continue
             try:
-                preview = cached_preview(path, data / 'thumbnails')
+                preview = cached_preview(path, data / 'thumbnails', tint(id))
                 return send_file(preview, mimetype='image/png', conditional=True)
             except ValueError:
                 continue

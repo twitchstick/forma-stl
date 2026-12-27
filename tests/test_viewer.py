@@ -88,7 +88,7 @@ class ViewerMeshTests(unittest.TestCase):
             self.assertEqual(login.status_code, 401)
             self.assertIn(b'login-form', login.data)
             self.assertEqual(signed_out.get(f"/api/files/{box['id']}/mesh").status_code, 401)
-            self.assertEqual(signed_out.get('/static/fonts/Geist-Variable.woff2').status_code, 200)
+            self.assertEqual(signed_out.get('/static/fonts/ChakraPetch-700.woff2').status_code, 200)
 
 
 if __name__ == '__main__':

@@ -1,34 +1,52 @@
 @font-face {
-  font-family: 'Geist';
-  src: url('/static/fonts/Geist-Variable.woff2') format('woff2');
-  font-weight: 100 900;
+  font-family: 'Barlow';
+  src: url('/static/fonts/Barlow-400.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Barlow';
+  src: url('/static/fonts/Barlow-500.woff2') format('woff2');
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Barlow';
+  src: url('/static/fonts/Barlow-600.woff2') format('woff2');
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Chakra Petch';
+  src: url('/static/fonts/ChakraPetch-700.woff2') format('woff2');
+  font-weight: 700;
   font-display: swap;
 }
 :root {
   color-scheme: light dark;
-  --bg: #f7f5f0;
-  --paper: #ffffff;
-  --ink: #1d1c1a;
-  --muted: #6b675f;
-  --line: #e3dfd6;
-  --field: #f2efe9;
-  --primary: #1d1c1a;
-  --on-primary: #f7f5f0;
-  --danger: #a2401f;
-  --focus: #b4532a;
+  --bg: #e4edec;
+  --paper: #f8fbf9;
+  --ink: #1f333b;
+  --muted: #465d66;
+  --line: #c9d8d7;
+  --field: #ffffff;
+  --primary: #ffc24b;
+  --on-primary: #2b2a14;
+  --danger: #9c3315;
+  --focus: #7d4b00;
+  --peg: rgba(31, 51, 59, 0.07);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #141311;
-    --paper: #1c1b18;
-    --ink: #f1eee8;
-    --muted: #a8a297;
-    --line: #34312c;
-    --field: #232220;
-    --primary: #f1eee8;
-    --on-primary: #141311;
-    --danger: #f0a080;
-    --focus: #e08a62;
+    --bg: #2f4d57;
+    --paper: #3a5b66;
+    --ink: #fff8e8;
+    --muted: #dbe7e7;
+    --line: #4b6f7a;
+    --field: #294650;
+    --danger: #ffd6ca;
+    --focus: #ffd98c;
+    --peg: rgba(0, 0, 0, 0.13);
   }
 }
 * { box-sizing: border-box; }
@@ -38,16 +56,15 @@ body {
   display: grid;
   place-items: center;
   padding: 24px 16px;
-  background: var(--bg);
+  background: radial-gradient(circle, var(--peg) 2px, transparent 2.4px) 0 0 / 26px 26px var(--bg);
   color: var(--ink);
-  font: 400 14px/1.5 Geist, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font: 400 15.5px/1.5 Barlow, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 .login-card {
   width: min(380px, 100%);
   background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 24px;
   padding: 32px 28px;
 }
 .login-brand {
@@ -56,14 +73,12 @@ body {
   gap: 10px;
   color: inherit;
   text-decoration: none;
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.4px;
+  font: 700 26px/1 'Chakra Petch', Barlow, sans-serif;
 }
-.login-brand img { width: 28px; height: 28px; }
-h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.5px; margin: 28px 0 6px; }
+.login-brand svg { width: 31px; height: 31px; stroke-linejoin: round; }
+h1 { font: 700 28px/1.2 'Chakra Petch', Barlow, sans-serif; margin: 28px 0 6px; }
 .login-card > p { color: var(--muted); margin: 0 0 24px; }
-label { display: block; font-size: 13px; font-weight: 500; color: var(--muted); margin-bottom: 14px; }
+label { display: block; font-size: 14px; font-weight: 500; color: var(--muted); margin-bottom: 14px; }
 input {
   display: block;
   width: 100%;
@@ -80,7 +95,7 @@ button {
   width: 100%;
   margin-top: 6px;
   font: inherit;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--on-primary);
   background: var(--primary);
   border: 0;
