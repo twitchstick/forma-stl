@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FORMA_DATA=/data FORMA_LIBRARY=
     MALLOC_ARENA_MAX=2 FORMA_WORKER_MEMORY_MB=2048
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt && mkdir -p /data /library
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt && mkdir -p /data /library
 COPY *.py ./
 COPY companion ./companion
 COPY static ./static
