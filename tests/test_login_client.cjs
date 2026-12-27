@@ -18,6 +18,7 @@ assert.equal(destination('/s/7e2dd8a2'), '/s/7e2dd8a2');
 assert.equal(destination('/filament/labels?spools=a,b'), '/filament/labels?spools=a,b');
 assert.equal(destination('/printers/abc-1'), '/printers/abc-1');
 assert.equal(destination('/login?next=/history'), '/history');
+assert.equal(destination('/stats'), '/stats');
 assert.equal(destination('/login?next=//evil.test/s/1'), '/');
 assert.equal(destination('/login?next=https://evil.test/filament'), '/');
 assert.equal(destination('/api/models'), '/');

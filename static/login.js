@@ -4,7 +4,7 @@ const loginForm = document.querySelector('#login-form'),
 // After signing in, return to the page that asked for sign-in, such as a scanned spool label.
 function appPath(path) {
   return (
-    ['/', '/printers', '/projects', '/history', '/filament', '/filament/labels'].includes(path) ||
+    ['/', '/printers', '/projects', '/history', '/filament', '/filament/labels', '/stats'].includes(path) ||
     /^\/(models|printers|s)\/[A-Za-z0-9-]+$/.test(path)
   );
 }

@@ -22,6 +22,7 @@ function openHistory({ push = true } = {}) {
   closeBoard();
   closePrinters();
   if (typeof closeFilament === 'function') closeFilament();
+  if (typeof closeStats === 'function') closeStats();
   document.body.classList.add('viewing-history');
   $('#history').hidden = false;
   $('#history-nav').classList.add('active');

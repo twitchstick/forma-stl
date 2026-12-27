@@ -33,6 +33,7 @@ from alerts import register_alerts
 from print_history import PHOTO_FOLDER, register_print_history
 from slicers import register_slicers
 from spools import register_filament
+from stats import register_stats
 from account import Account
 from source_import import SourceImports
 from collection_schedule import CollectionSchedules
@@ -234,6 +235,7 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
                     '/history',
                     '/filament',
                     '/filament/labels',
+                    '/stats',
                 ) or request.path.startswith(('/models/', '/printers/', '/s/')):
                     return send_from_directory(app.static_folder, 'login.html'), 401
                 return jsonify(error='Sign in to Forma.', login_required=True), 401
@@ -537,6 +539,7 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
     register_alerts(app, db)
     register_filament(app, db)
     register_print_history(app, db, data)
+    register_stats(app, db)
 
     @app.get('/api/watch')
     def watch_status():

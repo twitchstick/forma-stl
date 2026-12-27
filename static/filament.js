@@ -14,6 +14,7 @@ function openFilament({ push = true } = {}) {
   closeBoard();
   closePrinters();
   closeHistory();
+  if (typeof closeStats === 'function') closeStats();
   document.body.classList.add('viewing-filament');
   $('#filament').hidden = false;
   $('#labels').hidden = true;

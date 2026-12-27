@@ -26,6 +26,7 @@ A personal, self-hosted STL library for Unraid with dark, light and system appea
 - **Projects**: add a 3MF and Forma lists every plate in it with its picture and print time. Tick plates off as you print them, or let a connected printer do it, and see at a glance what is left.
 - **Print history and alerts**: every print on a connected printer is recorded with its result, time, filament and a last camera picture, ticks off its plate in your projects, and can alert your phone (ntfy) or Discord.
 - **Filament**: a list of your spools with what is left on each. Finished prints come off the right spool, with the cost, and Forma warns you when one runs low.
+- **Stats**: prints and success rate over time, hours per printer, filament used and what prints cost, for any period, with a spreadsheet export.
 - Account settings with password changes, profile pictures, display names and browser session management. Core catalog features need no cloud account or API key.
 
 **Website imports are best effort.** Some model sites block automated requests or require sign-in. In that case, save the source URL and enter the title and photo manually. Link imports do not download STL files, bypass access controls, or synchronize accounts. Upload files you have downloaded yourself. STL files generally do not contain product photos; Forma keeps images from source pages, uploads, or neighboring files in your model folder.
@@ -282,6 +283,13 @@ For a screenshot or development preview without printers, start Forma with `FORM
 **Projects.** When a print starts, its plate is marked **Printing**; it then becomes **Printed**, **Failed**, or goes back to waiting if you cancelled. Forma finds the plate by the plate number the printer reports together with the name of the file, model or plate. A plate you put in **Printing** on that printer within the hour also counts. If more than one plate could match, Forma changes nothing, and a plate you move by hand stays where you put it. Turn this off under **Settings → Alerts**.
 
 Prints started from MakerWorld are often named after the print profile instead of the model. Link one of them to its model in **Print history**: that ticks off its plate, and Forma recognizes the name from then on.
+
+**Stats.** Open **Stats** in the sidebar (`/stats`) for the last 30 days, 13 weeks, 12 months or all time, for every printer or one. It shows prints by result, filament used by weight or cost, a comparison of your printers, and what you use and print most. Point at a column, or use the arrow keys, to read its numbers; **All the numbers by date** lists them as a table.
+
+- Only prints that have ended and that Forma recorded from a connected printer count. Prints you typed in yourself on a model's page have no time or weight and are left out. A print counts on the day it started.
+- **Cost per print** is the average of prints whose filament all has a weight and a price. The page says how many that is.
+- **Lost to failed prints** is the filament failed prints used. Cancelled prints are not included.
+- **Export spreadsheet** saves the prints of the chosen period and printer as a CSV file for Excel, Numbers or Google Sheets, one line per print. The cost stays empty when part of it is unknown.
 
 **Alerts.** Under **Settings → Alerts**, add one or both destinations and use **Save and send a test**:
 

@@ -191,6 +191,7 @@ function enterPrinters() {
   if (typeof closeBoard === 'function') closeBoard();
   if (typeof closeHistory === 'function') closeHistory();
   if (typeof closeFilament === 'function') closeFilament();
+  if (typeof closeStats === 'function') closeStats();
   document.body.classList.add('viewing-printers');
   $('#printers-nav').classList.add('active');
   $$('.nav-item[data-view]').forEach((b) => b.classList.remove('active'));

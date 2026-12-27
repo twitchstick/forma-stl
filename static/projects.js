@@ -57,6 +57,7 @@ function openBoard({ push = true } = {}) {
   if (typeof closePrinters === 'function') closePrinters();
   if (typeof closeHistory === 'function') closeHistory();
   if (typeof closeFilament === 'function') closeFilament();
+  if (typeof closeStats === 'function') closeStats();
   if (push && location.pathname !== '/projects') history.pushState({ projects: true }, '', '/projects');
   document.body.classList.add('viewing-board');
   $('#board').hidden = false;
