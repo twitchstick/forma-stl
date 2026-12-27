@@ -377,7 +377,7 @@ function wifiText(dbm) {
   return `<strong>${dbm} dBm</strong><small>${quality}</small>`;
 }
 function trayRow(t, label) {
-  return `<li class="tray-row${t.active ? ' is-active' : ''}">${swatch(t, true)}<div class="tray-text"><strong>${escapeHTML(label)} · ${escapeHTML(t.material || 'Empty')}</strong><small>${escapeHTML([t.name, t.color, t.active ? 'in use' : ''].filter(Boolean).join(' · '))}</small></div><div class="tray-remaining">${t.remaining != null ? `<span class="fan-meter"><span data-progress="${t.remaining}"></span></span><small>${t.remaining}%</small>` : `<small>${t.empty ? '' : 'Unknown'}</small>`}</div></li>`;
+  return `<li class="tray-row${t.active ? ' is-active' : ''}">${swatch(t, true)}<div class="tray-text"><strong>${escapeHTML(label)} · ${escapeHTML(t.material || 'Empty')}</strong><small>${escapeHTML([t.name, t.active ? 'in use' : ''].filter(Boolean).join(' · '))}</small></div><div class="tray-remaining">${t.remaining != null ? `<span class="fan-meter"><span data-progress="${t.remaining}"></span></span><small>${t.remaining}%</small>` : `<small>${t.empty ? '' : 'Unknown'}</small>`}</div></li>`;
 }
 function liveStats(p) {
   const state = liveState(p),
@@ -390,6 +390,8 @@ function liveStats(p) {
       `<section class="live-panel"><h3>Not connected</h3><div class="printer-connect"><p>${state.key === 'none' ? 'Connect this printer over your network to see its status and camera here. Forma only reads; it never controls the printer.' : 'Live status is turned off for this printer.'}</p><button class="button primary" data-connect-printer="${escapeHTML(p.id)}">${state.key === 'none' ? 'Connect this printer' : 'Turn on live status'}</button></div></section>`
     );
   const panels = [];
+  let alertsPanel = '',
+    amsPanel = '';
   if (!s || c.state !== 'online')
     panels.push(
       `<section class="live-panel live-problem"><h3>${escapeHTML(state.label)}</h3><p>${escapeHTML(c.error || (state.key === 'connecting' ? 'Waiting for the printer to report its status.' : 'The printer is not answering.'))}</p>${c.state === 'auth_failed' ? `<button class="button secondary" data-connect-printer="${escapeHTML(p.id)}">Check connection settings</button>` : ''}${s ? '<p class="hint">Showing the last values received.</p>' : ''}</section>`
@@ -401,6 +403,20 @@ function liveStats(p) {
     panels.push(
       `<section class="live-panel live-job"><h3>Print job</h3>${active || job.name ? `<p class="live-job-name">${escapeHTML(job.name || job.file || 'Untitled job')}</p>` : '<p class="live-job-name is-idle">No print running</p>'}${active ? progressBar(s, 'Print progress') : ''}<dl class="live-grid">${row('Progress', job.percent != null ? `<strong>${job.percent}%</strong>` : dash)}${row('Remaining', job.remaining_minutes ? `<strong>${escapeHTML(liveDuration(job.remaining_minutes))}</strong>` : dash)}${row('Finishes', job.eta && active ? `<strong>${escapeHTML(liveEta(job.eta))}</strong>` : dash)}${row('Layer', job.layer != null && job.total_layers ? `<strong>${job.layer}</strong><small>of ${job.total_layers}</small>` : dash)}${row('Stage', s.stage ? escapeHTML(s.stage) : dash)}${row('File', job.file ? `<span class="live-file">${escapeHTML(job.file)}</span>` : dash)}</dl></section>`
     );
+    const errors = s.errors || {},
+      items = [
+        ...(errors.print_error
+          ? [`<li class="alert-item"><strong>Print error ${escapeHTML(errors.print_error.code)}</strong><small>${escapeHTML(errors.print_error.text)}</small></li>`]
+          : []),
+        ...(errors.hms || []).map(
+          (h) =>
+            `<li class="alert-item severity-${escapeHTML(h.severity)}"><strong>${wikiLink(h)}</strong><small>${escapeHTML(h.text)}</small></li>`
+        ),
+      ];
+    alertsPanel = (
+      `<section class="live-panel${items.length ? ' has-alerts' : ''}"><h3>Alerts${items.length ? ' · ' + items.length : ''}</h3>${items.length ? `<ul class="alert-list">${items.join('')}</ul>` : '<p class="hint">No errors or HMS messages.</p>'}</section>`
+    );
+    if (items.length) panels.push(alertsPanel);
     const nozzles = temps.nozzles || [];
     panels.push(
       `<section class="live-panel"><h3>Temperatures</h3><dl class="live-grid">${nozzles.map((n) => row(n.label + (s.active_nozzle === n.index && nozzles.length > 1 ? ' · active' : ''), tempValue(n))).join('') || row('Nozzle', dash)}${row('Bed', tempValue(temps.bed))}${row('Chamber', tempValue(temps.chamber))}</dl></section>`
@@ -417,7 +433,7 @@ function liveStats(p) {
     );
     const units = s.ams?.units || [],
       external = s.ams?.external;
-    panels.push(
+    amsPanel = (
       `<section class="live-panel live-ams"><h3>Filament</h3>${
         units
           .map(
@@ -427,23 +443,12 @@ function liveStats(p) {
           .join('') || '<p class="hint">No AMS reported.</p>'
       }${external ? `<div class="ams-unit"><div class="ams-unit-heading"><strong>External spool</strong></div><ul class="tray-list">${trayRow(external, 'Spool')}</ul></div>` : ''}</section>`
     );
-    const errors = s.errors || {},
-      items = [
-        ...(errors.print_error
-          ? [`<li class="alert-item"><strong>Print error ${escapeHTML(errors.print_error.code)}</strong><small>${escapeHTML(errors.print_error.text)}</small></li>`]
-          : []),
-        ...(errors.hms || []).map(
-          (h) =>
-            `<li class="alert-item severity-${escapeHTML(h.severity)}"><strong>${wikiLink(h)}</strong><small>${escapeHTML(h.text)}</small></li>`
-        ),
-      ];
-    panels.push(
-      `<section class="live-panel${items.length ? ' has-alerts' : ''}"><h3>Alerts${items.length ? ' · ' + items.length : ''}</h3>${items.length ? `<ul class="alert-list">${items.join('')}</ul>` : '<p class="hint">No errors or HMS messages.</p>'}</section>`
-    );
   }
   panels.push(
     `<section class="live-panel"><h3>Connection</h3><dl class="live-grid">${row('Status', `<strong>${escapeHTML({ online: 'Online', offline: 'Offline', connecting: 'Connecting', auth_failed: 'Access code refused' }[c.state] || c.state || '')}</strong>${c.stale ? '<small>no recent data</small>' : ''}`)}${row('Last update', `<strong>${escapeHTML(liveAgo(c.updated_at))}</strong>`)}${row('Type', 'Bambu Lab LAN, read-only')}</dl></section>`
   );
+  if (alertsPanel && !alertsPanel.includes('has-alerts')) panels.push(alertsPanel);
+  if (amsPanel) panels.push(amsPanel);
   return heading + `<div class="live-panels">${panels.join('')}</div>`;
 }
 function renderPrinterPage() {

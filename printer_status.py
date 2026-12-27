@@ -313,7 +313,7 @@ def tray(raw, unit_id, active):
         'material': material or None,
         'name': (raw.get('tray_sub_brands') or None) if isinstance(raw.get('tray_sub_brands'), str) else None,
         'color': None if empty else colour(raw.get('tray_color')),
-        'remaining': remaining if remaining is not None and 0 <= remaining <= 100 else None,
+        'remaining': remaining if not empty and remaining is not None and 0 <= remaining <= 100 else None,
         'empty': empty,
         'active': (unit_id, tray_id) in active,
     }

@@ -2834,16 +2834,15 @@ body.viewing-printers #detail {
   white-space: nowrap;
 }
 .switch-dot {
-  --badge: var(--faint);
   grid-row: span 2;
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: var(--badge);
+  background: var(--badge, var(--faint));
 }
 .printer-live-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(340px, 1fr);
+  grid-template-columns: minmax(0, 1.2fr) minmax(340px, 1fr);
   gap: 24px;
   align-items: start;
 }
@@ -3099,9 +3098,10 @@ body.viewing-printers #detail {
   color: var(--muted);
   font-size: var(--text-xs);
 }
-@media (min-width: 1500px) {
-  .printer-live-layout {
-    grid-template-columns: minmax(0, 1.3fr) minmax(560px, 1fr);
+/* Wide screens: two columns of panels beside the camera. */
+@media (min-width: 1360px) {
+  .live-panels {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 1100px) {

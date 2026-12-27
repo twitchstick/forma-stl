@@ -194,7 +194,7 @@
       "material": null,
       "name": null,
       "color": null,
-      "remaining": 0,
+      "remaining": null,
       "empty": true,
       "active": false
      },

@@ -227,19 +227,36 @@ def fixture_for(preset):
 
 def camera_frame(label='Forma test camera', width=1280, height=720):
     """A JPEG test picture with a label and the current time."""
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageFont
 
+    try:
+        big, small = (
+            ImageFont.load_default(size=max(12, height // 16)),
+            ImageFont.load_default(size=max(10, height // 28)),
+        )
+    except TypeError:  # Pillow before 10.1
+        big = small = ImageFont.load_default()
     image = Image.new('RGB', (width, height), (38, 36, 33))
     draw = ImageDraw.Draw(image)
-    for x in range(0, width, 80):
+    step = max(20, width // 16)
+    for x in range(0, width, step):
         draw.line([(x, 0), (x, height)], fill=(52, 50, 46))
-    for y in range(0, height, 80):
+    for y in range(0, height, step):
         draw.line([(0, y), (width, y)], fill=(52, 50, 46))
-    draw.rectangle(
-        [width // 2 - 220, height // 2 - 150, width // 2 + 220, height // 2 + 150], outline=(224, 138, 98), width=6
+    # A build plate with a part on it, so the picture reads as a printer camera.
+    plate = (width * 0.2, height * 0.55, width * 0.8, height * 0.9)
+    draw.polygon(
+        [
+            (plate[0] + width * 0.08, plate[1]),
+            (plate[2] - width * 0.08, plate[1]),
+            (plate[2], plate[3]),
+            (plate[0], plate[3]),
+        ],
+        fill=(70, 68, 64),
     )
-    draw.text((40, 36), label, fill=(241, 238, 232))
-    draw.text((40, height - 60), time.strftime('%H:%M:%S'), fill=(168, 162, 151))
+    draw.rectangle([width * 0.44, height * 0.48, width * 0.56, height * 0.72], fill=(224, 138, 98))
+    draw.text((width * 0.04, height * 0.06), label, fill=(241, 238, 232), font=big)
+    draw.text((width * 0.04, height * 0.9), time.strftime('%H:%M:%S'), fill=(168, 162, 151), font=small)
     out = io.BytesIO()
     image.save(out, 'JPEG', quality=70)
     return out.getvalue()
