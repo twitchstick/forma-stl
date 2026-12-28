@@ -255,7 +255,7 @@ def create_app(data_dir=None, library_dir=None, start_watcher=False):
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers.setdefault(
             'Content-Security-Policy',
-            "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+            "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
         )
         if request.path.startswith('/api'):
             # Pictures and meshes can be reused until they change. The server is still

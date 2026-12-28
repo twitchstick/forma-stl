@@ -277,6 +277,25 @@ class CameraRouteTests(unittest.TestCase):
             conn, r = get('/api/printers/' + unconnected.json['id'] + '/camera.jpg')
             self.assertEqual(r.status, 404)
             conn.close()
+            # This sample camera only has pictures; asking for video says so at once.
+            conn, r = get('/api/printers/' + id + '/camera/video')
+            self.assertEqual(r.status, 409)
+            conn.close()
+            # One with video: nothing yet, then the video, then only what is new.
+            real, answers = hub.video, []
+            hub.video = lambda row, kind, session, after: answers.append((session, after)) or found
+            for found, path, status, asked in (
+                (('', 0, b'', False), '', 204, ('', 0)),
+                (('s1', 7, b'abc', False), '?session=s1&after=4', 200, ('s1', 4)),
+                (('s1', 7, b'abc', False), '?session=s1&after=-4', 200, ('s1', 0)),
+            ):
+                conn, r = get('/api/printers/' + id + '/camera/video' + path)
+                self.assertEqual((r.status, answers[-1]), (status, asked))
+                if status == 200:
+                    self.assertEqual((r.getheader('X-Forma-Session'), r.getheader('X-Forma-Last')), ('s1', '7'))
+                    self.assertEqual((r.getheader('Content-Type'), r.read()), ('video/mp4', b'abc'))
+                conn.close()
+            hub.video = real
             for _ in range(4):
                 conn, r = get('/api/printers/' + id + '/camera.mjpeg')
                 self.assertEqual(r.status, 200)

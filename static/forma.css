@@ -3183,12 +3183,14 @@ body.viewing-printers #detail {
 .printer-live-camera > * {
   grid-area: 1 / 1;
 }
-.printer-live-camera img {
+.printer-live-camera img,
+.printer-live-camera video {
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
-.printer-live-camera img[hidden] {
+.printer-live-camera img[hidden],
+.printer-live-camera video[hidden] {
   display: none;
 }
 .camera-message {

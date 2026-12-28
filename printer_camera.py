@@ -3,17 +3,18 @@
 P1/A1-series printers stream JPEG pictures over TLS on port 6000 after an
 80-byte login packet. H2D, H2S and X1 printers serve RTSPS on port 322, read
 here with PyAV (FFmpeg linked into the Python package, with TLS), so the access
-code never appears on a command line. The Snapmaker U1 serves single pictures over
-HTTP; see moonraker_source.
+code never appears on a command line. Their video goes to browsers as it is; see
+printer_video. The Snapmaker U1 serves single pictures over HTTP, and video too on
+community firmware; see moonraker_source.
 
 One upstream per printer is opened on demand and closed about 30 seconds after
 the last viewer leaves. Error messages are written here and never include the
 access code or a URL containing it.
 """
 
-import io
 import logging
 import os
+import re
 import socket
 import ssl
 import struct
@@ -22,6 +23,7 @@ import time
 
 from printer_moonraker import KeyRefused, Moonraker, NotFound, Unreachable
 from printer_status import RTSP_PRESETS
+from printer_video import VideoBuffer, read_video
 
 log = logging.getLogger('forma.cameras')
 
@@ -30,7 +32,7 @@ RTSP_PORT = 322
 USERNAME = 'bblp'
 MAX_FRAME = 4 * 1024 * 1024
 IDLE_STOP = 30  # seconds an unwatched camera stays open
-FPS = 6  # pictures per second taken from an RTSP stream
+FPS = 6  # still pictures per second decoded from a video stream, while somebody wants them
 MAX_WIDTH = 1280
 MAX_VIEWERS = max(1, int(os.environ.get('FORMA_CAMERA_VIEWERS', '6')))
 MAX_STREAM_SECONDS = 30 * 60  # long streams end; the page reconnects
@@ -106,17 +108,29 @@ def jpeg_source(host, code, stop, port=JPEG_PORT):
         sock.close()
 
 
-def rtsp_source(host, code, stop, port=RTSP_PORT, fps=FPS, max_width=MAX_WIDTH):
-    """Yield JPEG pictures from an RTSPS camera (H2D, H2S, X1), scaled and rate-limited."""
+def open_video(*args, **kwargs):
     try:
         import av
     except ImportError:
         raise CameraError('Camera streaming needs the PyAV package.') from None
+    return av.open(*args, **kwargs)
+
+
+def rtsp_source(host, code, stop, port=RTSP_PORT, fps=FPS, max_width=MAX_WIDTH, video=None):
+    """Read an RTSPS camera (H2D, H2S, X1) into `video`. Yields JPEG pictures while they are
+    wanted, scaled and rate-limited, and None otherwise."""
+    if video is None:
+        video = VideoBuffer()
+        video.pictures_until = float('inf')
     url = 'rtsps://' + USERNAME + ':' + code + '@' + host + ':' + str(port) + '/streaming/live/1'
     try:
-        container = av.open(
-            url, options={'rtsp_transport': 'tcp', 'timeout': '8000000', 'tls_verify': '0'}, timeout=(10, 10)
+        container = open_video(
+            url,
+            options={'rtsp_transport': 'tcp', 'timeout': '8000000', 'tls_verify': '0', 'analyzeduration': '2000000'},
+            timeout=(10, 10),
         )
+    except CameraError:
+        raise
     except Exception as exc:
         # FFmpeg error text repeats the URL, which holds the access code: never pass it on.
         if 'Unauthorized' in str(exc) or '401' in str(exc):
@@ -124,25 +138,7 @@ def rtsp_source(host, code, stop, port=RTSP_PORT, fps=FPS, max_width=MAX_WIDTH):
         raise CameraError('Can’t open the camera stream on port ' + str(port) + '.') from None
     del url
     try:
-        stream = container.streams.video[0]
-        stream.thread_type = 'AUTO'
-        last = 0.0
-        for frame in container.decode(stream):
-            if stop.is_set():
-                return
-            now = time.monotonic()
-            if now - last < 1 / fps:
-                continue
-            last = now
-            width, height = frame.width, frame.height
-            if width > max_width:
-                width, height = max_width, max(2, round(height * max_width / width / 2) * 2)
-            image = frame.to_image(width=width, height=height)
-            out = io.BytesIO()
-            image.save(out, 'JPEG', quality=75)
-            yield out.getvalue()
-    except CameraError:
-        raise
+        yield from read_video(container, video, stop, fps, max_width)
     except Exception:
         raise CameraError('The camera stream stopped.') from None
     finally:
@@ -152,20 +148,48 @@ def rtsp_source(host, code, stop, port=RTSP_PORT, fps=FPS, max_width=MAX_WIDTH):
             pass
 
 
-def moonraker_source(client, stop, pause=1.0):
-    """Yield JPEG pictures from a Snapmaker U1.
+def moonraker_video(client, place, video, stop):
+    """The H.264 stream community firmware serves beside its snapshot, if it is there."""
+    path, port = place
+    reply = client.open_stream(re.sub(r'snapshot\.jpg$', 'stream.h264', path), port)
+    if not reply:
+        return
+    with reply:
+        try:
+            container = open_video(reply, format='h264', options={'analyzeduration': '2000000'})
+        except Exception:
+            return
+        try:
+            yield from read_video(container, video, stop, FPS, MAX_WIDTH, timed=False)
+        except Exception as exc:
+            log.warning('U1 video stopped (%s)', type(exc).__name__)
+        finally:
+            container.close()
 
-    Community firmware offers a ready-made snapshot. Factory firmware only has a picture
-    file that its camera service renews for a while after being asked to.
+
+def moonraker_source(client, stop, pause=1.0, video=None):
+    """Read a Snapmaker U1's camera. Yields JPEG pictures, or None while video is enough.
+
+    Community firmware offers video and a ready-made snapshot. Factory firmware only has a
+    picture file that its camera service renews for a while after being asked to.
     """
     try:
         place = client.camera_path()
+        if place and video and place[0].endswith('/snapshot.jpg'):
+            played = False
+            for frame in moonraker_video(client, place, video, stop):
+                played = True
+                yield frame
+            if played:
+                raise CameraError('The camera stream stopped.')
+        if video:
+            video.unsupported = True
         while place and not stop.is_set():
             frame = client.picture(*place)
             if not frame:
                 raise CameraError('The camera sent something that is not a picture.')
             yield frame
-            stop.wait(pause / 2)
+            stop.wait(pause / 5)
         asked, changed = float('-inf'), time.monotonic()
         last, first = None, True
         while not stop.is_set():
@@ -212,7 +236,8 @@ class CameraStream:
 
     def __init__(self, key, source, idle_stop=IDLE_STOP, clock=time.monotonic):
         self.key = key
-        self.source = source  # callable(stop_event) -> iterator of JPEG bytes
+        self.source = source  # callable(stop_event) -> iterator of JPEG bytes, or None for "still going"
+        self.video = getattr(source, 'video', None)  # a VideoBuffer it fills, if the camera may send video
         self.idle_stop = idle_stop
         self.clock = clock
         self.cond = threading.Condition()
@@ -235,7 +260,7 @@ class CameraStream:
         with self.cond:
             self.last_used = self.clock()
             if not self.running and not self.stop_event.is_set():
-                self.started_at = self.clock()
+                self.started_at, self.error = self.clock(), ''
                 self.thread = threading.Thread(target=self.run, name='forma-camera', daemon=True)
                 self.thread.start()
 
@@ -252,9 +277,11 @@ class CameraStream:
             try:
                 for frame in self.source(self.stop_event):
                     with self.cond:
-                        self.frame, self.frame_at, self.error = frame, self.clock(), ''
-                        self.seq += 1
-                        self.cond.notify_all()
+                        self.error = ''
+                        if frame is not None:
+                            self.frame, self.frame_at = frame, self.clock()
+                            self.seq += 1
+                            self.cond.notify_all()
                         if self.idle():
                             break
                     delay = 2
@@ -288,6 +315,8 @@ class CameraStream:
 
     def wait_frame(self, after, timeout):
         """The next picture newer than seq `after`, or None after timeout."""
+        if self.video:
+            self.video.want_pictures()
         deadline = self.clock() + timeout
         with self.cond:
             while self.seq <= after and not self.stop_event.is_set():
@@ -314,11 +343,17 @@ class CameraHub:
         if self.fake:
             return fake_source(row['name'] + ' · test picture')
         host, code = row['host'], row['access_code']
-        if kind == 'moonraker':
-            return lambda stop: moonraker_source(Moonraker(host, code), stop)
-        if kind == 'rtsp':
-            return lambda stop: rtsp_source(host, code, stop)
-        return lambda stop: jpeg_source(host, code, stop)
+        if kind == 'jpeg':
+            return lambda stop: jpeg_source(host, code, stop)
+        video = VideoBuffer()
+
+        def source(stop):
+            if kind == 'moonraker':
+                return moonraker_source(Moonraker(host, code), stop, video=video)
+            return rtsp_source(host, code, stop, video=video)
+
+        source.video = video
+        return source
 
     @staticmethod
     def kind_for(row, reported=None):
@@ -354,6 +389,9 @@ class CameraHub:
         """The latest picture (waiting for one if the camera was closed), or raise CameraError."""
         stream = self.stream(row, reported)
         stream.touch()
+        if stream.video:
+            stream.video.want_pictures()
+            fresh = min(fresh, 2)  # Pictures are only made while wanted, so an older one is left over.
         with stream.cond:
             # Only a picture from the camera's current session counts as the latest.
             if stream.frame and stream.frame_at >= stream.started_at and stream.clock() - stream.frame_at < fresh:
@@ -363,6 +401,18 @@ class CameraHub:
         if got:
             return got[1]
         raise CameraError(stream.error or 'The camera did not send a picture in time.')
+
+    def video(self, row, reported=None, session='', after=0):
+        """Video this viewer has not seen yet, as VideoBuffer.read() gives it, or None if the
+        camera only sends pictures. Never waits: the browser asks again shortly."""
+        stream = self.stream(row, reported)
+        if not stream.video or stream.video.unsupported:
+            return None
+        stream.touch()
+        found = stream.video.read(session, after)
+        if not found[2] and stream.error:
+            raise CameraError(stream.error)
+        return found
 
     def acquire(self):
         with self.lock:

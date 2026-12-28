@@ -7,21 +7,13 @@ let livePrinters = [],
   livePollTimer = null,
   liveLoad = 0,
   liveLoaded = false,
-  livePollSeconds = 3,
-  snapshotTimer = null;
-const SNAPSHOT_SECONDS = 5;
+  livePollSeconds = 3;
+const PICTURE_PAUSE = 1000; // between pictures from a camera that has no video
+const CAMERA_RETRY = 10000;
 const printersOpen = () => document.body.classList.contains('viewing-printers');
-const visibleSnapshots = new Set();
-const snapshotObserver =
-  'IntersectionObserver' in window
-    ? new IntersectionObserver(
-        (entries) => {
-          for (const { target, isIntersecting } of entries)
-            isIntersecting ? visibleSnapshots.add(target) : visibleSnapshots.delete(target);
-        },
-        { rootMargin: '200px' }
-      )
-    : null;
+const cameraAddress = (id) => '/api/printers/' + encodeURIComponent(id) + '/camera';
+const pictureCameras = new Set(); // printers whose camera sends pictures, not video
+const canPlay = (id) => !pictureCameras.has(id) && typeof LiveVideo === 'function' && LiveVideo.supported();
 
 // ---------- Formatting ----------
 function liveDuration(minutes) {
@@ -206,13 +198,13 @@ function openPrinterDashboard({ push = true } = {}) {
   window.scrollTo(0, 0);
   renderPrinterDashboard();
   loadLiveStatus().then(schedulePoll);
-  startSnapshots();
+  startCardCameras();
 }
 function closePrinters() {
   if (!printersOpen()) return;
   if (typeof leavePrinterPage === 'function') leavePrinterPage();
   liveMode = null;
-  stopSnapshots();
+  stopCardCameras();
   document.body.classList.remove('viewing-printers');
   schedulePoll();
   $('#printer-dashboard').hidden = true;
@@ -243,11 +235,11 @@ document.addEventListener('visibilitychange', () => {
   if (!printersOpen()) return;
   if (document.visibilityState === 'hidden') {
     clearTimeout(livePollTimer);
-    stopSnapshots();
+    stopCardCameras();
     if (typeof pauseLiveCamera === 'function') pauseLiveCamera();
   } else {
     loadLiveStatus().then(schedulePoll);
-    if (liveMode === 'dashboard') startSnapshots();
+    if (liveMode === 'dashboard') startCardCameras();
     if (typeof resumeLiveCamera === 'function') resumeLiveCamera();
   }
 });
@@ -264,8 +256,19 @@ function printerCard(p) {
     id = escapeHTML(p.id),
     name = escapeHTML(p.name);
   const camera = hasCamera(p)
-    ? `<img class="printer-snapshot" data-snapshot="/api/printers/${id}/camera.jpg" alt="Camera view of ${name}" hidden><span class="camera-placeholder">${state.key === 'offline' || state.key === 'error' ? 'Camera unavailable' : 'Loading camera…'}</span>`
+    ? `<img class="printer-snapshot" data-snapshot="/api/printers/${id}/camera.jpg" alt="Camera view of ${name}" hidden><video class="printer-snapshot" aria-label="Camera view of ${name}" muted playsinline hidden></video><span class="camera-placeholder">${state.key === 'offline' || state.key === 'error' ? 'Camera unavailable' : 'Loading camera…'}</span>`
     : `<span class="camera-placeholder">No camera connected</span>`;
+  return (
+    `<article class="printer-card state-${state.key}" data-printer-card="${id}">` +
+    `<a class="printer-camera" href="/printers/${id}" data-printer-open="${id}" aria-label="Open ${name}">${camera}</a>` +
+    `<div class="printer-card-body">${printerCardBody(p)}</div></article>`
+  );
+}
+function printerCardBody(p) {
+  const state = liveState(p),
+    s = p.status,
+    id = escapeHTML(p.id),
+    name = escapeHTML(p.name);
   let body;
   if (state.key === 'none' || state.key === 'off') {
     body = `<div class="printer-connect"><p>${state.key === 'none' ? 'See live status and the camera for this printer.' : 'Live status is turned off for this printer.'}</p><button class="button primary" data-connect-printer="${id}">${state.key === 'none' ? 'Connect this printer' : 'Turn on live status'}</button></div>`;
@@ -299,71 +302,124 @@ function printerCard(p) {
         : '') +
       (p.connection.error && !s ? `<p class="printer-error">${escapeHTML(p.connection.error)}</p>` : '');
   }
-  return (
-    `<article class="printer-card state-${state.key}" data-printer-card="${id}">` +
-    `<a class="printer-camera" href="/printers/${id}" data-printer-open="${id}" aria-label="Open ${name}">${camera}</a>` +
-    `<div class="printer-card-body"><div class="printer-card-title"><h3><a href="/printers/${id}" data-printer-open="${id}">${name}</a></h3>${badge(p)}</div>${body}</div></article>`
-  );
+  return `<div class="printer-card-title"><h3><a href="/printers/${id}" data-printer-open="${id}">${name}</a></h3>${badge(p)}</div>${body}`;
 }
 function renderPrinterDashboard() {
-  const grid = $('#printer-grid');
+  const grid = $('#printer-grid'),
+    shown = JSON.stringify(livePrinters.map((p) => [p.id, p.name, hasCamera(p)]));
   $('#printer-dashboard-empty').hidden = livePrinters.length !== 0 || !liveLoaded;
-  // Keep camera pictures already on screen while the numbers refresh.
-  const pictures = new Map(
-    [...grid.querySelectorAll('img.printer-snapshot[src]')].map((img) => [
-      img.closest('[data-printer-card]').dataset.printerCard,
-      img,
-    ])
-  );
-  grid.innerHTML = livePrinters.map(printerCard).join('');
-  grid.querySelectorAll('img.printer-snapshot').forEach((img) => {
-    const id = img.closest('[data-printer-card]').dataset.printerCard,
-      old = pictures.get(id);
-    if (old && old.dataset.snapshot === img.dataset.snapshot) img.replaceWith(old);
-  });
-  grid.querySelectorAll('img.printer-snapshot').forEach((img) => {
-    if (!img.dataset.watched) {
-      img.dataset.watched = '1';
-      img.addEventListener('load', () => {
-        img.hidden = false;
-        img.nextElementSibling?.classList.add('is-behind');
-      });
-      img.addEventListener('error', () => {
-        img.hidden = true;
-        const note = img.nextElementSibling;
-        if (note) {
-          note.classList.remove('is-behind');
-          note.textContent = 'Camera unavailable';
-        }
-      });
-    }
-    if (snapshotObserver) snapshotObserver.observe(img);
-    else visibleSnapshots.add(img);
-    if (img.hidden && !img.getAttribute('src')) refreshSnapshot(img);
-    else if (!img.hidden) img.nextElementSibling?.classList.add('is-behind');
-  });
-  for (const img of [...visibleSnapshots]) if (!img.isConnected) visibleSnapshots.delete(img);
+  if (grid.dataset.shown === shown) {
+    // The same printers: only the numbers change, so the cameras play on undisturbed.
+    livePrinters.forEach((p, i) => {
+      const card = grid.children[i],
+        state = liveState(p).key;
+      card.className = 'printer-card state-' + state;
+      card.querySelector('.printer-card-body').innerHTML = printerCardBody(p);
+      if (hasCamera(p) && (state === 'offline' || state === 'error'))
+        card.querySelector('.camera-placeholder').textContent = 'Camera unavailable';
+    });
+  } else {
+    stopCardCameras();
+    cardCameras.forEach((camera) => cardObserver?.unobserve(camera.link));
+    cardCameras.clear();
+    grid.innerHTML = livePrinters.map(printerCard).join('');
+    grid.dataset.shown = shown;
+    livePrinters.filter(hasCamera).forEach((p) => {
+      const card = [...grid.children].find((el) => el.dataset.printerCard === p.id),
+        camera = new CardCamera(p.id, card.querySelector('.printer-camera'));
+      cardCameras.set(camera.link, camera);
+      camera.onScreen = !cardObserver;
+      cardObserver?.observe(camera.link);
+    });
+    startCardCameras();
+  }
   paintLive(grid);
 }
-function refreshSnapshot(img) {
-  if (img.dataset.loading === '1') return;
-  img.dataset.loading = '1';
-  const done = () => (img.dataset.loading = '');
-  img.addEventListener('load', done, { once: true });
-  img.addEventListener('error', done, { once: true });
-  img.src = img.dataset.snapshot + '?t=' + Date.now();
+// The camera on a card: video if the printer sends it, otherwise one picture after another.
+class CardCamera {
+  constructor(id, link) {
+    Object.assign(this, { id, link, running: false, onScreen: false });
+    this.img = link.querySelector('img');
+    this.video = link.querySelector('video');
+    this.note = link.querySelector('.camera-placeholder');
+    this.img.addEventListener('load', () => {
+      if (!this.running || this.live) return;
+      this.show(this.img);
+      this.later(() => this.picture(), PICTURE_PAUSE);
+    });
+    this.img.addEventListener('error', () => this.running && !this.live && this.unavailable());
+  }
+  show(element) {
+    this.img.hidden = element !== this.img;
+    this.video.hidden = element !== this.video;
+    this.note.classList.toggle('is-behind', Boolean(element));
+  }
+  unavailable() {
+    this.show(null);
+    this.note.textContent = 'Camera unavailable';
+    this.later(() => this.play(), CAMERA_RETRY);
+  }
+  later(run, wait) {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.running && run(), wait);
+  }
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.play();
+  }
+  stop() {
+    this.running = false;
+    clearTimeout(this.timer);
+    this.live?.stop();
+    this.live = null;
+    if (!this.video.hidden) this.show(null);
+  }
+  play() {
+    if (!canPlay(this.id)) return this.picture();
+    // Laid out behind the note until it plays: phones do not start a video that is hidden.
+    this.img.hidden = true;
+    this.video.hidden = false;
+    this.live = new LiveVideo(this.video, cameraAddress(this.id) + '/video', {
+      onPlaying: () => this.show(this.video),
+      onPictures: (always) => {
+        this.live = null;
+        if (always) pictureCameras.add(this.id);
+        this.picture();
+      },
+      onProblem: () => {
+        this.live = null;
+        this.unavailable();
+      },
+    });
+  }
+  picture() {
+    this.img.src = this.img.dataset.snapshot + '?t=' + Date.now();
+  }
 }
-function startSnapshots() {
-  clearInterval(snapshotTimer);
-  // Only cards on screen refresh, and only while the dashboard is open and the tab is visible.
-  snapshotTimer = setInterval(() => {
-    if (liveMode !== 'dashboard' || document.visibilityState === 'hidden') return;
-    for (const img of visibleSnapshots) if (img.isConnected) refreshSnapshot(img);
-  }, SNAPSHOT_SECONDS * 1000);
+// Only cards on screen play, and only while the dashboard is open and the tab is visible.
+const cardCameras = new Map();
+const cardObserver =
+  'IntersectionObserver' in window
+    ? new IntersectionObserver(
+        (entries) => {
+          for (const { target, isIntersecting } of entries) {
+            const camera = cardCameras.get(target);
+            if (!camera) continue;
+            camera.onScreen = isIntersecting;
+            if (!isIntersecting) camera.stop();
+          }
+          startCardCameras();
+        },
+        { rootMargin: '100px' }
+      )
+    : null;
+function startCardCameras() {
+  if (liveMode !== 'dashboard' || document.visibilityState === 'hidden') return;
+  for (const camera of cardCameras.values()) if (camera.onScreen) camera.start();
 }
-function stopSnapshots() {
-  clearInterval(snapshotTimer);
-  snapshotTimer = null;
+function stopCardCameras() {
+  for (const camera of cardCameras.values()) camera.stop();
 }
 $('#printer-grid').addEventListener('click', (e) => {
   const open = e.target.closest('[data-printer-open]'),
@@ -379,7 +435,7 @@ $('#printer-grid').addEventListener('click', (e) => {
 let liveCamera = { id: null, mode: null, timers: [] };
 function openPrinterPage(id, { push = true } = {}) {
   enterPrinters();
-  stopSnapshots();
+  stopCardCameras();
   $('#printer-dashboard').hidden = true;
   $('#printer-page').hidden = false;
   if (livePageId !== id) {
@@ -485,7 +541,7 @@ function liveStats(p) {
       lights = s.lights || [],
       nozzleInfo = s.nozzles || [];
     panels.push(
-      `<section class="live-panel"><h3>Machine</h3><dl class="live-grid">${row('Speed', speed.name ? `<strong>${escapeHTML(speed.name[0].toUpperCase() + speed.name.slice(1))}</strong>${speed.percent ? `<small>${speed.percent}%</small>` : ''}` : speed.percent ? `<strong>${speed.percent}%</strong>` : dash)}${lights.length ? lights.map((l) => row(l.name, `<strong>${l.on ? 'On' : 'Off'}</strong>${l.mode === 'flashing' ? '<small>flashing</small>' : ''}`)).join('') : row('Lights', dash)}${isU1(p) ? '' : row('Wi-Fi signal', wifiText(s.wifi_dbm))}${nozzleInfo.length ? nozzleInfo.map((n) => row(n.label || (nozzleInfo.length > 1 ? (n.index === 0 ? 'Right nozzle' : 'Left nozzle') : 'Nozzle'), n.diameter || n.type ? `<strong>${n.diameter ? n.diameter + ' mm' : ''}</strong><small>${escapeHTML(n.type || '')}</small>` : dash)).join('') : row('Nozzle', dash)}${row('Camera', escapeHTML(s.camera === 'rtsp' ? 'Live video (RTSPS)' : isU1(p) ? 'Single pictures' : 'Picture stream'))}</dl></section>`
+      `<section class="live-panel"><h3>Machine</h3><dl class="live-grid">${row('Speed', speed.name ? `<strong>${escapeHTML(speed.name[0].toUpperCase() + speed.name.slice(1))}</strong>${speed.percent ? `<small>${speed.percent}%</small>` : ''}` : speed.percent ? `<strong>${speed.percent}%</strong>` : dash)}${lights.length ? lights.map((l) => row(l.name, `<strong>${l.on ? 'On' : 'Off'}</strong>${l.mode === 'flashing' ? '<small>flashing</small>' : ''}`)).join('') : row('Lights', dash)}${isU1(p) ? '' : row('Wi-Fi signal', wifiText(s.wifi_dbm))}${nozzleInfo.length ? nozzleInfo.map((n) => row(n.label || (nozzleInfo.length > 1 ? (n.index === 0 ? 'Right nozzle' : 'Left nozzle') : 'Nozzle'), n.diameter || n.type ? `<strong>${n.diameter ? n.diameter + ' mm' : ''}</strong><small>${escapeHTML(n.type || '')}</small>` : dash)).join('') : row('Nozzle', dash)}${row('Camera', escapeHTML(s.camera === 'rtsp' ? 'Live video (RTSPS)' : pictureCameras.has(p.id) || !isU1(p) ? 'Pictures' : 'Live camera'))}</dl></section>`
     );
     const units = s.ams?.units || [],
       external = s.ams?.external;
@@ -522,7 +578,7 @@ function renderPrinterPage() {
     root.dataset.printer = p.id;
     root.innerHTML =
       pageBar() +
-      `<nav class="printer-switcher" aria-label="Switch printer"></nav><div class="printer-live-layout"><section class="printer-live-media" aria-label="Camera"><div class="printer-live-camera"><img id="printer-live-img" alt="Live camera of ${escapeHTML(p.name)}" hidden><p id="printer-camera-message" class="camera-message" role="status">Connecting to the camera…</p></div><p class="camera-meta" id="printer-camera-meta"></p></section><div id="printer-live-stats" class="printer-live-stats"></div></div>`;
+      `<nav class="printer-switcher" aria-label="Switch printer"></nav><div class="printer-live-layout"><section class="printer-live-media" aria-label="Camera"><div class="printer-live-camera"><img id="printer-live-img" alt="Live camera of ${escapeHTML(p.name)}" hidden><video id="printer-live-video" aria-label="Live camera of ${escapeHTML(p.name)}" muted playsinline hidden></video><p id="printer-camera-message" class="camera-message" role="status">Connecting to the camera…</p></div><p class="camera-meta" id="printer-camera-meta"></p></section><div id="printer-live-stats" class="printer-live-stats"></div></div>`;
     liveCamera.id = null;
   }
   root.querySelector('.printer-switcher').innerHTML = switcher();
@@ -547,12 +603,15 @@ function cameraMessage(text) {
   msg.textContent = text;
   msg.hidden = !text;
   if (img && text && liveCamera.mode !== 'stream') img.hidden = true;
+  // While connecting it stays, without a picture: phones do not start a video that is not laid out.
+  if (text) $('#printer-live-video').hidden = liveCamera.mode !== 'video';
 }
 function cameraTimer(fn, ms) {
   liveCamera.timers.push(setTimeout(fn, ms));
 }
 function stopLiveCamera() {
   liveCamera.timers.forEach(clearTimeout);
+  liveCamera.live?.stop();
   const img = $('#printer-live-img');
   if (img) {
     img.onload = img.onerror = null;
@@ -568,11 +627,19 @@ function startLiveCamera(p) {
   liveCamera.id = p.id;
   liveCamera.mode = 'stream';
   cameraMessage('Connecting to the camera…');
+  if (canPlay(p.id)) playLiveCamera(p, img);
+  else streamPictures(p, img);
+}
+function streamPictures(p, img) {
   const shown = () => {
     img.hidden = false;
     cameraMessage('');
     $('#printer-camera-meta').textContent =
-      liveCamera.mode === 'stream' ? 'Live camera' : 'Camera snapshot · refreshes every 2 seconds';
+      liveCamera.mode !== 'stream'
+        ? 'Camera snapshot · refreshes every 2 seconds'
+        : pictureCameras.has(p.id)
+          ? 'Live camera · as many pictures as this printer sends'
+          : 'Live camera';
   };
   img.onload = shown;
   img.onerror = () => liveCamera.id === p.id && snapshotCamera(p);
@@ -586,6 +653,32 @@ function startLiveCamera(p) {
   cameraTimer(check, 1000);
   // The server ends long streams; start a fresh one before that.
   cameraTimer(() => liveCamera.id === p.id && liveCamera.mode === 'stream' && startLiveCamera(p), 25 * 60 * 1000);
+}
+function playLiveCamera(p, img) {
+  const video = $('#printer-live-video');
+  liveCamera.mode = 'video';
+  img.hidden = true;
+  video.hidden = false;
+  liveCamera.live = new LiveVideo(video, cameraAddress(p.id) + '/video', {
+    onPlaying: () => {
+      cameraMessage('');
+      $('#printer-camera-meta').textContent = 'Live video';
+    },
+    onPictures: (always) => {
+      if (always) pictureCameras.add(p.id);
+      liveCamera.live = null;
+      liveCamera.mode = 'stream';
+      cameraMessage('Connecting to the camera…');
+      streamPictures(p, img);
+    },
+    onProblem: (reason) => {
+      liveCamera.live = null;
+      liveCamera.mode = 'unavailable';
+      cameraMessage('Camera unavailable. ' + reason + ' Trying again shortly.');
+      $('#printer-camera-meta').textContent = '';
+      cameraTimer(() => liveCamera.id === p.id && startLiveCamera(p), CAMERA_RETRY);
+    },
+  });
 }
 function snapshotCamera(p) {
   const img = $('#printer-live-img');

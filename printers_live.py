@@ -1,5 +1,6 @@
 """Read-only live printer routes: status, connection test and cameras."""
 
+import re
 import threading
 from datetime import datetime, timezone
 
@@ -97,6 +98,28 @@ def register_printer_live(app, db):
             return jsonify(error=str(exc)), 503
         response = Response(frame, mimetype='image/jpeg')
         response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.get('/api/printers/<id>/camera/video')
+    def printer_camera_video(id):
+        """The video since the last piece this viewer has. Asked a few times a second while watching."""
+        row, kind = camera_row(id)
+        after = request.args.get('after', '0')
+        after = int(after) if re.fullmatch(r'[0-9]{1,15}', after) else 0
+        try:
+            found = cameras.video(row, kind, request.args.get('session', ''), after)
+        except CameraError as exc:
+            return jsonify(error=str(exc)), 503
+        if found is None:
+            return jsonify(error='This camera sends pictures, not video.'), 409
+        session, last, body, begins = found
+        if not body:
+            return Response(status=204)
+        response = Response(body, mimetype='video/mp4')
+        response.headers['X-Forma-Session'] = session
+        response.headers['X-Forma-Last'] = str(last)
+        if begins:
+            response.headers['X-Forma-Codec'] = cameras.stream(row, kind).video.codec
         return response
 
     @app.get('/api/printers/<id>/camera.mjpeg')

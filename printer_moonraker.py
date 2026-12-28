@@ -150,6 +150,26 @@ class NotFound(Unreachable):
     pass
 
 
+class Stream:
+    """Hands over what has arrived, instead of waiting until everything asked for is there."""
+
+    def __init__(self, link, reply):
+        self.link, self.reply = link, reply
+
+    def read(self, size=65536):
+        return self.reply.read1(size)
+
+    def close(self):
+        self.reply.close()
+        self.link.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *problem):
+        self.close()
+
+
 class Moonraker:
     """Bounded HTTP GET requests to one printer. Never follows a redirect to somewhere else."""
 
@@ -160,11 +180,14 @@ class Moonraker:
     def headers(self):
         return {'X-Api-Key': self.key} if self.key else {}
 
+    def ask(self, link, path):
+        link.request('GET', path, headers={'Accept': '*/*', **self.headers()})
+        return link.getresponse()
+
     def fetch(self, path, port, limit=MAX_REPLY):
         link = http.client.HTTPConnection(self.host, port, timeout=self.timeout)
         try:
-            link.request('GET', path, headers={'Accept': '*/*', **self.headers()})
-            reply = link.getresponse()
+            reply = self.ask(link, path)
             if reply.status in (401, 403):
                 raise KeyRefused('The printer asks for an API key, or refused the one saved.')
             if reply.status == 404:
@@ -181,6 +204,18 @@ class Moonraker:
         if len(body) > limit:
             raise Unreachable('The printer sent more than expected.')
         return body
+
+    def open_stream(self, path, port):
+        """An endless reply as something to read from (and close), or None if there is none."""
+        link = http.client.HTTPConnection(self.host, port, timeout=self.timeout)
+        try:
+            reply = self.ask(link, path)
+            if reply.status == 200 and not (reply.getheader('Content-Type') or '').startswith('text/'):
+                return Stream(link, reply)
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+        link.close()
+        return None
 
     def result(self, path):
         """The "result" of a Moonraker request, from whichever port has Moonraker behind it."""
